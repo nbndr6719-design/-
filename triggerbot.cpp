@@ -161,6 +161,7 @@ static int countTargetPixels(int cx, int cy) {
     return hits;
 }
 
+// البكسل بالضبط وسط الكروسهير
 static bool centerPixelIsTarget(int cx, int cy) {
     COLORREF c = GetPixel(g_screenDC, cx, cy);
     if (c == CLR_INVALID) return false;
@@ -358,6 +359,7 @@ int main(void) {
         crosshairCenter(tx, ty);
         int hits = countTargetPixels(tx, ty);
 
+        // يطلق فقط إذا كان البكسل بالضبط تحت الكروسهير بلون الهدف
         if (hits >= MIN_PIXELS && centerPixelIsTarget(tx, ty)) {
             if (!armed) {
                 armed = true;
@@ -369,7 +371,7 @@ int main(void) {
                 armed = false;
             }
         } else {
-            armed = false;
+            armed = false;  // يقف فور ما يطلع الكروسهير عن الجسم
         }
         Sleep(1);
     }
