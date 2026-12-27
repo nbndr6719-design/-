@@ -1,6 +1,22 @@
 // ============================================================================
-//  Valorant TriggerBot - external, pixel based, fires only on target body
-//  File name: triggerbot.cpp
+//  Valorant TriggerBot - external, pixel based, clicks through Interception
+//
+//  - Reads the screen pixels around the crosshair (screen center) via GDI.
+//  - When enough pixels match the enemy highlight color, it left-clicks
+//    through the Interception kernel driver.
+//  - Nothing is injected into the game and the game's memory is never read.
+//
+//  Build (64-bit):
+//    MSVC  : cl /O2 /EHsc triggerbot.cpp        (x64 Native Tools prompt)
+//    MinGW : g++ -O2 -static triggerbot.cpp -o triggerbot.exe -luser32 -lgdi32 -lwinmm
+//
+//  Requires:
+//    - Interception driver installed:
+//        "...\Interception\command line installer\install-interception.exe" /install
+//      (admin terminal, then reboot)
+//    - interception.dll (x64) next to triggerbot.exe
+//    - Run triggerbot.exe as administrator
+//    - Valorant display mode: Windowed Fullscreen
 // ============================================================================
 
 #define WIN32_LEAN_AND_MEAN
@@ -22,22 +38,31 @@
 #endif
 
 // --------------------------------- CONFIG -----------------------------------
-#define ENEMY_COLOR     1    // 1 = Purple RGB(250,100,250), 2 = Yellow RGB(255,255,0)
-#define COLOR_TOLERANCE 55
-#define SCAN_RADIUS     5    // 11x11
-#define MIN_PIXELS      2
+// Enemy highlight color (Valorant setting "Enemy Highlight Color"):
+//   1 = Purple  -> RGB 250,100,250
+//   2 = Yellow  -> RGB 255,255,0
+#define ENEMY_COLOR     1
 
-#define REACTION_MIN    15
+#define COLOR_TOLERANCE 55    // max difference per channel (0-255)
+
+// Box scanned around the crosshair: (2*SCAN_RADIUS+1) x (2*SCAN_RADIUS+1) px
+#define SCAN_RADIUS     5     // 11x11
+#define MIN_PIXELS      2     // matching pixels needed to press the trigger
+
+// Timing (milliseconds)
+#define REACTION_MIN    15    // random reaction delay before a shot
 #define REACTION_MAX    30
-#define SHOT_HOLD       30
-#define SHOT_COOLDOWN   65
+#define SHOT_HOLD       30    // how long the left button stays down
+#define SHOT_COOLDOWN   65    // pause between two shots
 
+// Crosshair pixel offset from the exact screen center (normally 0,0)
 #define OFFSET_X        0
 #define OFFSET_Y        0
 
-#define KEY_TOGGLE      VK_F8
-#define KEY_SAMPLE      VK_F9
-#define KEY_QUIT        VK_F10
+// Hotkeys
+#define KEY_TOGGLE      VK_F8    // trigger ON / OFF
+#define KEY_SAMPLE      VK_F9    // print bright colors around the crosshair
+#define KEY_QUIT        VK_F10   // exit
 // ----------------------------------------------------------------------------
 
 #if ENEMY_COLOR == 1
@@ -50,7 +75,8 @@ static const int TARGET_R = 255, TARGET_G = 255, TARGET_B = 0;
 
 static const int SCAN_SIZE = SCAN_RADIUS * 2 + 1;
 
-// -------------------- Interception API ------------------
+// -------------------- Interception API (loaded at runtime) ------------------
+// Same layout/values as oblitum/Interception library/interception.h
 #define INTERCEPTION_MAX_KEYBOARD 10
 #define INTERCEPTION_MAX_MOUSE    10
 #define INTERCEPTION_MOUSE(i)     (INTERCEPTION_MAX_KEYBOARD + (i) + 1)
@@ -99,6 +125,7 @@ static bool loadInterception(void) {
     }
     if (!dll) {
         printf("ERROR: cannot load interception.dll (x64).\n");
+        printf("       Copy interception.dll from Interception\\library\\x64\\ next to triggerbot.exe\n");
         return false;
     }
     ic_create_context  = reinterpret_cast<PFN_create_context>(GetProcAddress(dll, "interception_create_context"));
@@ -106,7 +133,7 @@ static bool loadInterception(void) {
     ic_send            = reinterpret_cast<PFN_send>(GetProcAddress(dll, "interception_send"));
     ic_get_hardware_id = reinterpret_cast<PFN_get_hardware_id>(GetProcAddress(dll, "interception_get_hardware_id"));
     if (!ic_create_context || !ic_destroy_context || !ic_send || !ic_get_hardware_id) {
-        printf("ERROR: interception.dll missing expected functions (use x64 build).\n");
+        printf("ERROR: interception.dll is missing expected functions (use the x64 build).\n");
         return false;
     }
     return true;
@@ -147,6 +174,7 @@ static void crosshairCenter(int& cx, int& cy) {
     cy = GetSystemMetrics(SM_CYSCREEN) / 2 + OFFSET_Y;
 }
 
+// Count target-colored pixels in the scan box. Returns -1 when BitBlt fails.
 static int countTargetPixels(int cx, int cy) {
     if (!BitBlt(g_memDC, 0, 0, SCAN_SIZE, SCAN_SIZE, g_screenDC,
                 cx - SCAN_RADIUS, cy - SCAN_RADIUS, SRCCOPY))
@@ -156,16 +184,10 @@ static int countTargetPixels(int cx, int cy) {
     int hits = 0;
     const int total = SCAN_SIZE * SCAN_SIZE;
     for (int i = 0; i < total; ++i, p += 4) {
+        // 32bpp BI_RGB DIB: B, G, R, unused
         if (isTargetPixel(p[2], p[1], p[0])) ++hits;
     }
     return hits;
-}
-
-// البكسل بالضبط وسط الكروسهير
-static bool centerPixelIsTarget(int cx, int cy) {
-    COLORREF c = GetPixel(g_screenDC, cx, cy);
-    if (c == CLR_INVALID) return false;
-    return isTargetPixel(GetRValue(c), GetGValue(c), GetBValue(c));
 }
 
 static void sendLeftClick(void) {
@@ -223,15 +245,18 @@ static bool keyTapped(int vk) {
     return tapped;
 }
 
+// Print the most frequent vivid colors around the crosshair (calibration).
 static void sampleColors(void) {
     int cx, cy;
     crosshairCenter(cx, cy);
+
     enum { Q = 512 };
     static int cnt[Q], sr[Q], sg[Q], sb[Q];
     memset(cnt, 0, sizeof(cnt));
     memset(sr, 0, sizeof(sr));
     memset(sg, 0, sizeof(sg));
     memset(sb, 0, sizeof(sb));
+
     const int R = 16;
     for (int y = cy - R; y <= cy + R; ++y) {
         for (int x = cx - R; x <= cx + R; ++x) {
@@ -240,11 +265,12 @@ static void sampleColors(void) {
             int r = GetRValue(c), g = GetGValue(c), b = GetBValue(c);
             int mx = r > g ? (r > b ? r : b) : (g > b ? g : b);
             int mn = r < g ? (r < b ? r : b) : (g < b ? g : b);
-            if (mx < 110 || (mx - mn) < 70) continue;
+            if (mx < 110 || (mx - mn) < 70) continue;   // skip dark / grey pixels
             int k = ((r >> 5) << 6) | ((g >> 5) << 3) | (b >> 5);
             ++cnt[k]; sr[k] += r; sg[k] += g; sb[k] += b;
         }
     }
+
     printf("[SAMPLE] vivid colors around the crosshair (top 4):\n");
     for (int n = 0; n < 4; ++n) {
         int best = -1;
@@ -267,7 +293,7 @@ int main(void) {
     if (g_rng == 0) g_rng = 0x1234567u;
 
     printf("=====================================================\n");
-    printf("  Valorant TriggerBot - fires on target body only\n");
+    printf("  Valorant TriggerBot - Interception (external)\n");
     printf("=====================================================\n");
 
     if (!loadInterception()) { timeEndPeriod(1); return 1; }
@@ -275,11 +301,15 @@ int main(void) {
     g_ctx = ic_create_context();
     if (!g_ctx) {
         printf("ERROR: interception_create_context() failed.\n");
-        printf("  Run as admin: install-interception.exe /install, then reboot.\n");
+        printf("  1) In an ADMIN terminal run:\n");
+        printf("     \"...\\Interception\\command line installer\\install-interception.exe\" /install\n");
+        printf("     then reboot Windows.\n");
+        printf("  2) Start triggerbot.exe as administrator.\n");
         timeEndPeriod(1);
         return 1;
     }
 
+    // Find the first Interception mouse device that has hardware attached.
     for (int i = 0; i < INTERCEPTION_MAX_MOUSE; ++i) {
         InterceptionDevice dev = INTERCEPTION_MOUSE(i);
         wchar_t hwid[512];
@@ -295,13 +325,14 @@ int main(void) {
         return 1;
     }
 
+    // GDI resources for grabbing the pixels around the crosshair.
     g_screenDC = GetDC(nullptr);
     g_memDC = CreateCompatibleDC(g_screenDC);
     BITMAPINFO bmi;
     memset(&bmi, 0, sizeof(bmi));
     bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
     bmi.bmiHeader.biWidth = SCAN_SIZE;
-    bmi.bmiHeader.biHeight = -SCAN_SIZE;
+    bmi.bmiHeader.biHeight = -SCAN_SIZE;    // top-down
     bmi.bmiHeader.biPlanes = 1;
     bmi.bmiHeader.biBitCount = 32;
     bmi.bmiHeader.biCompression = BI_RGB;
@@ -317,13 +348,16 @@ int main(void) {
     crosshairCenter(cx, cy);
     printf("Screen       : %d x %d  (crosshair pixel %d,%d)\n",
            GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN), cx, cy);
+    printf("Interception : mouse device %d\n", g_mouse);
     printf("Color        : RGB(%d,%d,%d) +/- %d (%s)\n", TARGET_R, TARGET_G, TARGET_B,
            COLOR_TOLERANCE, ENEMY_COLOR == 1 ? "Purple preset" : "Yellow preset");
     printf("Scan         : %dx%d px, need %d matching pixels\n", SCAN_SIZE, SCAN_SIZE, MIN_PIXELS);
     printf("Timing       : reaction %d-%d ms, hold %d ms, cooldown %d ms\n",
            REACTION_MIN, REACTION_MAX, SHOT_HOLD, SHOT_COOLDOWN);
-    printf("Hotkeys      : F8 toggle, F9 sample color, F10 quit\n");
-    printf("Status       : OFF\n\n");
+    printf("Hotkeys      : F8 toggle, F9 sample color at crosshair, F10 quit\n");
+    printf("Status       : OFF\n");
+    printf("NOTE: set Valorant display mode to Windowed Fullscreen and set the\n");
+    printf("      Enemy Highlight Color to match the preset above.\n\n");
     SetConsoleTitleA("Valorant TriggerBot [Interception] - OFF");
 
     bool active = false;
@@ -353,14 +387,14 @@ int main(void) {
         ULONGLONG now = GetTickCount64();
         if (now < nextShotAt) { Sleep(1); continue; }
 
+        // If you are already holding the fire button, leave it alone.
         if ((GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0) { armed = false; Sleep(1); continue; }
 
         int tx, ty;
         crosshairCenter(tx, ty);
         int hits = countTargetPixels(tx, ty);
 
-        // يطلق فقط إذا كان البكسل بالضبط تحت الكروسهير بلون الهدف
-        if (hits >= MIN_PIXELS && centerPixelIsTarget(tx, ty)) {
+        if (hits >= MIN_PIXELS) {
             if (!armed) {
                 armed = true;
                 readyAt = now + (ULONGLONG)randRange(REACTION_MIN, REACTION_MAX);
@@ -371,7 +405,7 @@ int main(void) {
                 armed = false;
             }
         } else {
-            armed = false;  // يقف فور ما يطلع الكروسهير عن الجسم
+            armed = false;
         }
         Sleep(1);
     }
