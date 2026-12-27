@@ -25,12 +25,12 @@
 
 // -------------------- CONFIG --------------------
 // Enemy Highlight Color = PURPLE  RGB(250,100,250)
-#define PIX_TOL         60     // هامش اللون البنفسجي
+#define PIX_TOL         70     // هامش اللون البنفسجي (رُفع من 60)
 #define FOV             150    // مجال فحص/الأيمبوت حول الكروسهير (بكسل)
 
 // Triggerbot
-#define TRIG_RADIUS     5      // 11x11 حول الكروسهير
-#define TRIG_MIN        2      // أقل عدد بكسلات هدف
+#define TRIG_CORE       8      // مربع الفحص حول الكروسهير = 17x17 (بدل 11x11)
+#define TRIG_MIN        2      // بكسلتين بنفسجية تكفي
 #define TRIG_RMIN       12     // تأخير رد قبل الطلقة (مللي ثانية)
 #define TRIG_RMAX       25
 #define TRIG_HOLD       25     // مدة الضغط
@@ -168,19 +168,13 @@ static bool grabScreen(int cx, int cy) {
     return true;
 }
 
+// عدد البكسلات البنفسجية داخل مربع (2*TRIG_CORE+1) حول الكروسهير
 static int trigCount(void) {
     int hits = 0;
-    for (int oy = -TRIG_RADIUS; oy <= TRIG_RADIUS; ++oy)
-        for (int ox = -TRIG_RADIUS; ox <= TRIG_RADIUS; ++ox)
+    for (int oy = -TRIG_CORE; oy <= TRIG_CORE; ++oy)
+        for (int ox = -TRIG_CORE; ox <= TRIG_CORE; ++ox)
             if (bufTarget(ox, oy)) ++hits;
     return hits;
-}
-
-static bool trigCenter(void) {
-    for (int oy = -1; oy <= 1; ++oy)
-        for (int ox = -1; ox <= 1; ++ox)
-            if (bufTarget(ox, oy)) return true;
-    return false;
 }
 
 struct AimTarget { int dx, dy; };
@@ -362,7 +356,8 @@ int main(void) {
     printf("Screen       : %d x %d  (center %d,%d)\n",
            GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN), cx, cy);
     printf("Color        : PURPLE (250,100,250) +/- %d\n", PIX_TOL);
-    printf("Triggerbot   : F8 | 11x11 | max %d shots | A+D stop\n", TRIG_BURST);
+    printf("Triggerbot   : F8 | %dx%d core | need %d px | max %d shots | A+D stop\n",
+           TRIG_CORE * 2 + 1, TRIG_CORE * 2 + 1, TRIG_MIN, TRIG_BURST);
     printf("Aimbot       : F9 | FOV %dpx | smooth %.2f | maxstep %d | burst %d\n",
            FOV, AIM_SMOOTH, AIM_MAX_STEP, AIM_BURST);
     printf("Quit         : F10\n");
@@ -371,7 +366,7 @@ int main(void) {
 
     bool trigOn = false, aimOn = false;
     bool trigArmed = false;
-    ULONGLONG trigReady = 0, trigNext = 0, aimNext = 0;
+    ULONGLONG trigReady = 0, trigNext = 0, aimNext = 0, lastDbg = 0;
     int trigBurst = 0;
 
     for (;;) {
@@ -398,10 +393,19 @@ int main(void) {
 
         ULONGLONG now = GetTickCount64();
         bool userFiring = (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
+        int core = trigCount();
 
-        // ---------- Triggerbot ----------
+        // تشخيص: يطبع كل نصف ثانية عدد البكسلات البنفسجية حول الكروسهير
+        if (now - lastDbg >= 500) {
+            lastDbg = now;
+            printf("[DBG] purple %dx%d = %d (need %d)  trig=%d aim=%d\n",
+                   TRIG_CORE * 2 + 1, TRIG_CORE * 2 + 1, core, TRIG_MIN,
+                   trigOn ? 1 : 0, aimOn ? 1 : 0);
+        }
+
+        // ---------- Triggerbot (بدون شرط البكسل المركزي) ----------
         if (trigOn && !userFiring && now >= trigNext) {
-            if (trigCount() >= TRIG_MIN && trigCenter()) {
+            if (core >= TRIG_MIN) {
                 if (!trigArmed) {
                     trigArmed = true;
                     trigReady = now + (ULONGLONG)randRange(TRIG_RMIN, TRIG_RMAX);
