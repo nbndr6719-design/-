@@ -1,7 +1,7 @@
-// mw_head.cpp — MW-Head C++ | رأس فقط، بدون طلق تلقائي
-// Build (MSVC):  cl /nologo /O2 /EHsc /std:c++17 /utf-8 mw_head.cpp /link user32.lib gdi32.lib winmm.lib
+// mw_head.cpp — رأس فقط، بدون طلق تلقائي
 // Build (MinGW): g++ -O2 -std=c++17 -static mw_head.cpp -o mw_head.exe -luser32 -lgdi32 -lwinmm
-// Required: interception.dll (x64) next to the exe + Enemy Highlight Color = purple + Windowed Fullscreen
+// Build (MSVC):  cl /nologo /O2 /EHsc /std:c++17 /utf-8 mw_head.cpp /link user32.lib gdi32.lib winmm.lib
+// Required: interception.dll (x64) next to the exe
 
 #define _WIN32_WINNT 0x0601
 #define NOMINMAX
@@ -18,23 +18,22 @@
 #include <thread>
 #include <algorithm>
 
-// ============================ الإعدادات ============================
-static const std::string ENEMY_COLOR = "purple";  // purple | yellow | red
-static const int    FOV           = 110;   // نصف قطر البحث حول الكروس هير (بكسل)
-static const double DEADZONE      = 0.8;   // أقل من كذا بكسل ما يتحرك
-static const double JITTER        = 0.22;  // رجفة بشرية خفيفة (0 = أنعم)
-static const double SKIP_PROB     = 0.015; // احتمال يتخطى فريم
-static const double MAX_SPEED     = 2200.0;// أقصى سرعة (بكسل/ثانية)
-static const double HEAD_BAND     = 0.24;  // أعلى نسبة من الجسم لحساب منتصف الرأس
-static const double HEAD_Y_FRAC   = 0.08;  // موقع الرأس من أعلى الكتلة
-static const int    MIN_PIXELS    = 8;     // أقل بكسل للون العدو
-static const int    COL_GAP       = 6;     // فجوة الأعمدة اللي تفصل عدو عن عدو
-static const double STICKY_BONUS  = 14.0;  // أفضلية لآخر هدف
-static const bool   ONLY_VALORANT = true;  // يشتغل بس لما VALORANT بالمقدمة
+static const std::string ENEMY_COLOR = "purple";
+static const int    FOV           = 110;
+static const double DEADZONE      = 0.8;
+static const double JITTER        = 0.22;
+static const double SKIP_PROB     = 0.015;
+static const double MAX_SPEED     = 2200.0;
+static const double HEAD_BAND     = 0.24;
+static const double HEAD_Y_FRAC   = 0.08;
+static const int    MIN_PIXELS    = 8;
+static const int    COL_GAP       = 6;
+static const double STICKY_BONUS  = 14.0;
+static const bool   ONLY_VALORANT = true;
 static const bool   AIM_ON_START  = true;
-static const bool   DEBUG_MODE    = false; // True = يطبع حالة الهدف كل نص ثانية
+static const bool   DEBUG_MODE    = false;
 static const int    LOOP_HZ       = 250;
-static const int    INTERCEPTION_MOUSE_DEVICE = 11; // INTERCEPTION_MOUSE(0)
+static const int    INTERCEPTION_MOUSE_DEVICE = 11;
 
 struct Preset { const char* name; double smooth; double gain; };
 static const Preset PRESETS[] = {
@@ -48,16 +47,14 @@ static int g_colorMode = 0;
 
 static inline bool enemyPixel(const uint8_t* p) {
     const int b = p[0], g = p[1], r = p[2];
-    if (g_colorMode == 0) // purple
+    if (g_colorMode == 0)
         return r >= 135 && b >= 140 && g <= 160 && (r - g) >= 40 && (b - g) >= 45;
-    if (g_colorMode == 1) // yellow
+    if (g_colorMode == 1)
         return r >= 170 && g >= 140 && b <= 130 && (r - b) >= 60 &&
                (g - b) >= 45 && (r - g) >= -85 && (r - g) <= 85;
-    // red
     return r >= 165 && g <= 115 && b <= 115 && (r - g) >= 70 && (r - b) >= 70;
 }
 
-// ====================== Interception mouse stroke ======================
 struct MouseStroke {
     uint16_t state;
     uint16_t flags;
@@ -124,7 +121,7 @@ public:
             in.type = INPUT_MOUSE;
             in.mi.dx = dx;
             in.mi.dy = dy;
-            in.mi.dwFlags = MOUSEMOVE;
+            in.mi.dwFlags = MOUSEEVENTF_MOVE;   // تم التعديل هنا
             SendInput(1, &in, sizeof(in));
         }
     }
@@ -136,30 +133,24 @@ public:
     }
 };
 
-// ============================ Foreground check ============================
 static bool foregroundIsValorant() {
     HWND hwnd = GetForegroundWindow();
     if (!hwnd) return false;
     DWORD pid = 0;
     GetWindowThreadProcessId(hwnd, &pid);
     if (!pid) return false;
-
     HANDLE proc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
     if (!proc) return false;
-
     wchar_t buf[520];
     DWORD size = 520;
     BOOL ok = QueryFullProcessImageNameW(proc, 0, buf, &size);
     CloseHandle(proc);
     if (!ok) return false;
-
-    for (DWORD i = 0; i < size; ++i) {
+    for (DWORD i = 0; i < size; ++i)
         if (buf[i] >= L'a' && buf[i] <= L'z') buf[i] = (wchar_t)(buf[i] - 32);
-    }
     return std::wcsstr(buf, L"VALORANT") != nullptr;
 }
 
-// ============================ Screen capture ============================
 struct ScreenGrab {
     int w = 0, h = 0, x0 = 0, y0 = 0;
     HDC screenDc = nullptr, memDc = nullptr;
@@ -172,15 +163,13 @@ struct ScreenGrab {
         if (!screenDc) return false;
         memDc = CreateCompatibleDC(screenDc);
         if (!memDc) return false;
-
         BITMAPINFO bi{};
         bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
         bi.bmiHeader.biWidth = w;
-        bi.bmiHeader.biHeight = -h; // top-down
+        bi.bmiHeader.biHeight = -h;
         bi.bmiHeader.biPlanes = 1;
         bi.bmiHeader.biBitCount = 32;
         bi.bmiHeader.biCompression = BI_RGB;
-
         void* pixels = nullptr;
         bmp = CreateDIBSection(memDc, &bi, DIB_RGB_COLORS, &pixels, nullptr, 0);
         if (!bmp) return false;
@@ -199,11 +188,9 @@ struct ScreenGrab {
         if (memDc) { DeleteDC(memDc); memDc = nullptr; }
         if (screenDc) { ReleaseDC(nullptr, screenDc); screenDc = nullptr; }
     }
-
     ~ScreenGrab() { release(); }
 };
 
-// ============================ Target solver ============================
 struct Target { double x = 0.0, y = 0.0; };
 
 class AimSolver {
@@ -219,7 +206,6 @@ public:
             colMax_[x] = -1;
             colCnt_[x] = 0;
         }
-
         for (int y = 0; y < h_; ++y) {
             const uint8_t* row = px + (size_t)y * (size_t)w_ * 4;
             uint8_t* mrow = &mask_[(size_t)y * (size_t)w_];
@@ -233,15 +219,12 @@ public:
                 }
             }
         }
-
         bool found = false;
         double bestScore = 1e18;
-
         int x = 0;
         while (x < w_) {
             while (x < w_ && colCnt_[x] == 0) ++x;
             if (x >= w_) break;
-
             int segStart = x, segEnd = x, cur = x;
             for (;;) {
                 int next = cur + 1;
@@ -254,7 +237,6 @@ public:
                 }
             }
             x = cur + 1;
-
             int y0 = h_, y1 = -1, total = 0;
             for (int c = segStart; c <= segEnd; ++c) {
                 if (colCnt_[c] == 0) continue;
@@ -263,10 +245,8 @@ public:
                 total += colCnt_[c];
             }
             if (total < MIN_PIXELS || y0 <= 1) continue;
-
             const int bh = std::max(2, (int)std::lround((double)(y1 - y0 + 1) * HEAD_BAND));
             const int yEnd = std::min(h_, y0 + bh);
-
             long long sumX = 0;
             int cnt = 0;
             for (int r = y0; r < yEnd; ++r) {
@@ -279,18 +259,15 @@ public:
                 }
             }
             if (cnt == 0) continue;
-
             const double hx = (double)sumX / (double)cnt;
             const double hy = (double)y0 +
                 std::max(1.0, (double)(y1 - y0 + 1) * HEAD_Y_FRAC);
             const double dist = std::hypot(hx - cx, hy - cy);
             if (dist > FOV) continue;
-
             double score = dist;
             if (hasLast && std::fabs(hx - last.x) < 22.0 &&
                 std::fabs(hy - last.y) < 32.0)
                 score -= STICKY_BONUS;
-
             if (score < bestScore) {
                 bestScore = score;
                 out.x = hx;
@@ -307,7 +284,6 @@ private:
     std::vector<int> colMin_, colMax_, colCnt_;
 };
 
-// ================================ main ================================
 int main() {
     SetConsoleOutputCP(CP_UTF8);
     SetProcessDPIAware();
@@ -382,7 +358,6 @@ int main() {
         const bool f9 = (GetAsyncKeyState(VK_F9) & 0x8000) != 0;
 
         if (f9 && !prevF9) break;
-
         if (f7 && !prevF7) {
             aimOn = !aimOn;
             accX = accY = 0.0;
@@ -411,11 +386,9 @@ int main() {
                                 hasLast, last, tgt)) {
                     last = tgt;
                     hasLast = true;
-
                     const double dx = tgt.x - FOV;
                     const double dy = tgt.y - FOV;
                     const double d = std::hypot(dx, dy);
-
                     if (d >= DEADZONE && uni01(rng) >= SKIP_PROB) {
                         if (tNow >= nextMod) {
                             modNow = uniMod(rng);
@@ -426,7 +399,6 @@ int main() {
                             1.0 - std::exp(-std::min(dt, 0.02) / pr.smooth);
                         const double ease = 0.55 + 0.45 * std::min(1.0, d / 45.0);
                         const double k = alpha * ease * pr.gain * modNow;
-
                         double stepX = dx * k;
                         double stepY = dy * k;
                         const double len = std::hypot(stepX, stepY);
@@ -439,7 +411,6 @@ int main() {
                             stepX += gauss(rng);
                             stepY += gauss(rng);
                         }
-
                         accX += stepX;
                         accY += stepY;
                         const int ix = (int)std::llround(accX);
@@ -453,7 +424,6 @@ int main() {
                         accX *= 0.5;
                         accY *= 0.5;
                     }
-
                     if (DEBUG_MODE && tNow >= nextDbg) {
                         std::printf("target x=%.1f y=%.1f dist=%.1f\n",
                                     tgt.x, tgt.y, d);
@@ -468,7 +438,6 @@ int main() {
         } else {
             hasLast = false;
         }
-
         const double spent = nowSec() - tNow;
         if (spent < period) {
             std::this_thread::sleep_for(
