@@ -1,7 +1,7 @@
 // ============================================================================
-//  Valorant External - Triggerbot + Aimbot (PURPLE)  ONE FILE
+//  Valorant External - Triggerbot + Aimbot + Sheriff Auto (PURPLE)
 //  File name: triggerbot.cpp
-//  Keys: F8 = Triggerbot, F9 = Aimbot, F10 = Quit
+//  Keys: F8 = Triggerbot, F9 = Aimbot, F3 = Sheriff auto, F10 = Quit
 // ============================================================================
 
 #define WIN32_LEAN_AND_MEAN
@@ -24,21 +24,20 @@
 #endif
 
 // -------------------- CONFIG --------------------
-// Enemy Highlight Color = PURPLE  RGB(250,100,250)
-#define PIX_TOL         70     // هامش اللون البنفسجي (رُفع من 60)
-#define FOV             150    // مجال فحص/الأيمبوت حول الكروسهير (بكسل)
+#define PIX_TOL         70
+#define FOV             150
 
 // Triggerbot
-#define TRIG_CORE       8      // مربع الفحص حول الكروسهير = 17x17 (بدل 11x11)
-#define TRIG_MIN        2      // بكسلتين بنفسجية تكفي
-#define TRIG_RMIN       12     // تأخير رد قبل الطلقة (مللي ثانية)
+#define TRIG_CORE       8
+#define TRIG_MIN        2
+#define TRIG_RMIN       12
 #define TRIG_RMAX       25
-#define TRIG_HOLD       25     // مدة الضغط
-#define TRIG_CD         80     // فاصل بين الطلقات
-#define TRIG_BURST      2      // طلقتين لكل هدف
-#define STOP_KEY_HOLD   35     // مدة ضغط A+D لإيقاف الحركة
+#define TRIG_HOLD       25
+#define TRIG_CD         80
+#define TRIG_BURST      2
+#define STOP_KEY_HOLD   35
 
-// Aimbot (قوي + خفيف)
+// Aimbot
 #define AIM_SMOOTH      0.30f
 #define AIM_MAX_STEP    18
 #define AIM_DEADZONE    3
@@ -49,12 +48,16 @@
 #define AIM_FIRE_MIN    25
 #define AIM_FIRE_MAX    55
 
+// Sheriff auto (F3) — كل نصف ثانية
+#define SHERIFF_INTERVAL_MS 500
+
 #define KEY_TRIG_TOGGLE VK_F8
 #define KEY_AIM_TOGGLE  VK_F9
+#define KEY_SHERIFF     VK_F3
 #define KEY_QUIT        VK_F10
 // ------------------------------------------------
 
-static const int SCAN_SIZE = FOV * 2 + 1;   // 301
+static const int SCAN_SIZE = FOV * 2 + 1;
 
 // -------------------- Interception API --------------------
 #define INTERCEPTION_MAX_KEYBOARD 10
@@ -147,8 +150,6 @@ static void crosshairCenter(int& cx, int& cy) {
     cy = GetSystemMetrics(SM_CYSCREEN) / 2;
 }
 
-// قراءة بكسل من البفر: ox,oy = إزاحة عن وسط الكروسهير
-// اللون المستهدف: PURPLE RGB(250,100,250)
 static inline bool bufTarget(int ox, int oy) {
     if (ox < -FOV || ox > FOV || oy < -FOV || oy > FOV) return false;
     const unsigned char* p = (const unsigned char*)g_bits
@@ -159,7 +160,6 @@ static inline bool bufTarget(int ox, int oy) {
            std::abs(b - 250) <= PIX_TOL;
 }
 
-// فحص واحد للشاشة: يغذي التريقر والأيمبوت معاً
 static bool grabScreen(int cx, int cy) {
     if (!BitBlt(g_memDC, 0, 0, SCAN_SIZE, SCAN_SIZE, g_screenDC,
                 cx - FOV, cy - FOV, SRCCOPY))
@@ -168,7 +168,6 @@ static bool grabScreen(int cx, int cy) {
     return true;
 }
 
-// عدد البكسلات البنفسجية داخل مربع (2*TRIG_CORE+1) حول الكروسهير
 static int trigCount(void) {
     int hits = 0;
     for (int oy = -TRIG_CORE; oy <= TRIG_CORE; ++oy)
@@ -179,7 +178,6 @@ static int trigCount(void) {
 
 struct AimTarget { int dx, dy; };
 
-// 1) أقرب بكسل هدف للكروسهير  2) مركز تجمع البكسلات حوله
 static bool aimFind(AimTarget& t) {
     const int F2 = FOV * FOV;
     int bestD2 = 0x7fffffff, bx = 0, by = 0;
@@ -226,15 +224,12 @@ static void moveMouseRelative(int x, int y) {
     SendInput(1, &in, sizeof(INPUT));
 }
 
-// A + D معاً لإيقاف الحركة بسرعة (بدون VK_A / VK_D)
 static void pressStopKeys(void) {
     INPUT k[2] = {};
     k[0].type = INPUT_KEYBOARD; k[0].ki.wVk = 'A'; k[0].ki.wScan = (WORD)MapVirtualKeyA('A', 0);
     k[1].type = INPUT_KEYBOARD; k[1].ki.wVk = 'D'; k[1].ki.wScan = (WORD)MapVirtualKeyA('D', 0);
     SendInput(2, k, sizeof(INPUT));
-
     Sleep(STOP_KEY_HOLD);
-
     INPUT u[2] = {};
     u[0].type = INPUT_KEYBOARD; u[0].ki.wVk = 'A'; u[0].ki.wScan = (WORD)MapVirtualKeyA('A', 0); u[0].ki.dwFlags = KEYEVENTF_KEYUP;
     u[1].type = INPUT_KEYBOARD; u[1].ki.wVk = 'D'; u[1].ki.wScan = (WORD)MapVirtualKeyA('D', 0); u[1].ki.dwFlags = KEYEVENTF_KEYUP;
@@ -305,7 +300,7 @@ int main(void) {
     if (g_rng == 0) g_rng = 0x1234567u;
 
     printf("=====================================================\n");
-    printf("  Valorant External - Triggerbot + Aimbot (PURPLE)\n");
+    printf("  Valorant External - Trigger + Aimbot + Sheriff\n");
     printf("=====================================================\n");
 
     if (!loadInterception()) { timeEndPeriod(1); return 1; }
@@ -356,17 +351,16 @@ int main(void) {
     printf("Screen       : %d x %d  (center %d,%d)\n",
            GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN), cx, cy);
     printf("Color        : PURPLE (250,100,250) +/- %d\n", PIX_TOL);
-    printf("Triggerbot   : F8 | %dx%d core | need %d px | max %d shots | A+D stop\n",
-           TRIG_CORE * 2 + 1, TRIG_CORE * 2 + 1, TRIG_MIN, TRIG_BURST);
-    printf("Aimbot       : F9 | FOV %dpx | smooth %.2f | maxstep %d | burst %d\n",
-           FOV, AIM_SMOOTH, AIM_MAX_STEP, AIM_BURST);
+    printf("Triggerbot   : F8 | 17x17 core | need %d px | max %d shots | stops when you shoot\n", TRIG_MIN, TRIG_BURST);
+    printf("Aimbot       : F9 | FOV %dpx | smooth %.2f | burst %d\n", FOV, AIM_SMOOTH, AIM_BURST);
+    printf("Sheriff auto : F3 | shoots every 500ms\n");
     printf("Quit         : F10\n");
     printf("Status       : OFF\n\n");
-    SetConsoleTitleA("Valorant External [Trigger+Aimbot Purple] - OFF");
+    SetConsoleTitleA("Valorant External [Trigger+Aimbot+Sheriff Purple] - OFF");
 
-    bool trigOn = false, aimOn = false;
+    bool trigOn = false, aimOn = false, sheriffOn = false;
     bool trigArmed = false;
-    ULONGLONG trigReady = 0, trigNext = 0, aimNext = 0, lastDbg = 0;
+    ULONGLONG trigReady = 0, trigNext = 0, aimNext = 0, sheriffNext = 0;
     int trigBurst = 0;
 
     for (;;) {
@@ -381,9 +375,13 @@ int main(void) {
             aimOn = !aimOn;
             printf("Aimbot: %s\n", aimOn ? "ON" : "OFF");
         }
-        SetConsoleTitleA((trigOn || aimOn)
-            ? "Valorant External [Trigger+Aimbot Purple] - ON"
-            : "Valorant External [Trigger+Aimbot Purple] - OFF");
+        if (keyTapped(KEY_SHERIFF)) {
+            sheriffOn = !sheriffOn;
+            printf("Sheriff auto: %s\n", sheriffOn ? "ON" : "OFF");
+        }
+        SetConsoleTitleA((trigOn || aimOn || sheriffOn)
+            ? "Valorant External [Trigger+Aimbot+Sheriff Purple] - ON"
+            : "Valorant External [Trigger+Aimbot+Sheriff Purple] - OFF");
 
         if (!isValorantForeground()) { Sleep(1); continue; }
 
@@ -393,25 +391,16 @@ int main(void) {
 
         ULONGLONG now = GetTickCount64();
         bool userFiring = (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
-        int core = trigCount();
 
-        // تشخيص: يطبع كل نصف ثانية عدد البكسلات البنفسجية حول الكروسهير
-        if (now - lastDbg >= 500) {
-            lastDbg = now;
-            printf("[DBG] purple %dx%d = %d (need %d)  trig=%d aim=%d\n",
-                   TRIG_CORE * 2 + 1, TRIG_CORE * 2 + 1, core, TRIG_MIN,
-                   trigOn ? 1 : 0, aimOn ? 1 : 0);
-        }
-
-        // ---------- Triggerbot (بدون شرط البكسل المركزي) ----------
+        // ---------- Triggerbot (يوقف إذا أنت launched) ----------
         if (trigOn && !userFiring && now >= trigNext) {
-            if (core >= TRIG_MIN) {
+            if (trigCount() >= TRIG_MIN) {
                 if (!trigArmed) {
                     trigArmed = true;
                     trigReady = now + (ULONGLONG)randRange(TRIG_RMIN, TRIG_RMAX);
                 }
                 if (now >= trigReady && trigBurst < TRIG_BURST) {
-                    pressStopKeys();          // A + D لإيقاف الحركة بسرعة
+                    pressStopKeys();
                     sendLeftClick();
                     trigNext = GetTickCount64() + TRIG_CD;
                     ++trigBurst;
@@ -427,7 +416,6 @@ int main(void) {
             AimTarget t;
             if (aimFind(t)) {
                 int dist = (int)std::sqrt((double)(t.dx * t.dx + t.dy * t.dy));
-
                 if (dist <= AIM_DEADZONE) {
                     if (!userFiring && now >= aimNext) {
                         for (int i = 0; i < AIM_BURST; ++i) {
@@ -445,8 +433,7 @@ int main(void) {
                         fx *= (float)AIM_MAX_STEP / mag;
                         fy *= (float)AIM_MAX_STEP / mag;
                     }
-                    int mx = (int)fx;
-                    int my = (int)fy;
+                    int mx = (int)fx, my = (int)fy;
                     if (mx == 0 && fx != 0.0f) mx = (fx > 0) ? 1 : -1;
                     if (my == 0 && fy != 0.0f) my = (fy > 0) ? 1 : -1;
                     mx += randRange(-1, 1);
@@ -454,6 +441,12 @@ int main(void) {
                     moveMouseRelative(mx, my);
                 }
             }
+        }
+
+        // ---------- Sheriff auto (F3) ----------
+        if (sheriffOn && now >= sheriffNext) {
+            sendLeftClick();
+            sheriffNext = now + SHERIFF_INTERVAL_MS;
         }
 
         Sleep(1);
