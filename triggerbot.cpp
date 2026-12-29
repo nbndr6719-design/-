@@ -1,9 +1,9 @@
 // ============================================================================
-//  Valorant External - Triggerbot F8 + Auto F3 + RELIABLE Head Aimbot F9 (PURPLE)
+//  Valorant External - Triggerbot F8 + Auto F3 + STRONG Head Aimbot F9 (PURPLE)
 //  File name: triggerbot.cpp
 //  Keys: F8 = Triggerbot (2 shots / 1000 ms)
 //        F3 = Auto trigger (every 500 ms)
-//        F9 = Aimbot (head lock, smooth, no auto-fire)
+//        F9 = Aimbot (strong head lock, no auto-fire)
 //        F10 = Quit
 //  Reaction + click hold delays: 7-18 ms
 // ============================================================================
@@ -46,20 +46,21 @@
 
 #define AUTO_INTERVAL   500      // F3 يطلق كل 500 ms
 
-// Aimbot (F9) - HEAD, reliable
+// Aimbot (F9) - STRONG HEAD LOCK
 #define AIM_MIN_PIX     5        // أقل بكسلات لاعتبار الهدف موجود
 #define AIM_HEAD        20       // أعلى 20% من الجسم = الراس
 #define AIM_HEAD_DROP   0        // نزول بسيط داخل الراس (بكسل)
-#define AIM_SMOOTH      0.35f    // قريب: سحب ناعم
-#define AIM_SMOOTH_FAR  0.50f    // بعيد: سحب أقوى
-#define AIM_FAR_DIST    60       // مسافة "بعيد" (بكسل)
-#define AIM_MAX_STEP    20       // أقصى حركة للفريم
-#define AIM_DEADZONE    3        // يقف لما يوصل قريب من الراس
+#define AIM_SMOOTH      0.60f    // قريب: سحب قوي
+#define AIM_SMOOTH_FAR  0.90f    // بعيد: سحب أقوى بكثير
+#define AIM_FAR_DIST    40       // مسافة "بعيد" (بكسل)
+#define AIM_MAX_STEP    45       // أقصى حركة للفريم (كان 20)
+#define AIM_SNAP_DIST   18       // قريب مرة: يقفل للراس مباشرة
+#define AIM_DEADZONE    2        // يقف لما يوصل على الراس
 #define AIM_JITTER      1        // اهتزاز يد ±1 بكسل
 #define AIM_REACT_MIN   DELAY_MIN // استجابة 7-18ms
 #define AIM_REACT_MAX   DELAY_MAX
 #define AIM_BRIDGE      2        // جسر الفجوات في حدود الجسم (بكسل)
-#define AIM_LOST_MS     60       // يتحمل انقطاع الكشف 60ms قبل فك القفل
+#define AIM_LOST_MS     120      // يتحمل انقطاع الكشف 120ms قبل فك القفل
 
 #define KEY_TRIG_TOGGLE VK_F8
 #define KEY_AUTO_TOGGLE VK_F3
@@ -212,7 +213,7 @@ static void moveMouseRelative(int x, int y) {
     SendInput(1, &in, sizeof(INPUT));
 }
 
-// ==================== Aimbot (HEAD) ====================
+// ==================== Aimbot (STRONG HEAD) ====================
 struct AimPoint { int dx, dy; };
 
 // 1) أقرب بكسل بنفسجي للكروسهير
@@ -232,7 +233,6 @@ static bool aimFind(AimPoint& out) {
     }
     if (bestD2 == 0x7fffffff) return false;
 
-    // BFS على جسم الهدف كامل
     std::memset(g_seen, 0, sizeof(g_seen));
     int qh = 0, qt = 0;
     int start = (by + FOV) * SCAN_SIZE + (bx + FOV);
@@ -263,7 +263,6 @@ static bool aimFind(AimPoint& out) {
 
     if (qt < AIM_MIN_PIX) return false;
 
-    // أعلى AIM_HEAD% من الجسم = الراس
     int height = maxY - minY + 1;
     int band = (height * AIM_HEAD) / 100;
     if (band < 3) band = 3;
@@ -281,7 +280,7 @@ static bool aimFind(AimPoint& out) {
         ++hn;
     }
 
-    if (hn <= 0) {   // احتياط: متوسط الجسم كله
+    if (hn <= 0) {
         long sx = 0, sy = 0;
         for (int i = 0; i < qt; ++i) {
             int idx = g_queue[i];
@@ -351,7 +350,7 @@ int main(void) {
     if (g_rng == 0) g_rng = 0x1234567u;
 
     printf("=====================================================\n");
-    printf("  Valorant External - Trigger + Auto + Head Aimbot\n");
+    printf("  Valorant External - Trigger + Auto + STRONG Head Aimbot\n");
     printf("=====================================================\n");
 
     if (!loadInterception()) { timeEndPeriod(1); return 1; }
@@ -406,12 +405,12 @@ int main(void) {
     printf("F8 Triggerbot: %d shots | %dms gap | %dms cycle\n",
            TRIG_SHOTS, TRIG_GAP, TRIG_CYCLE);
     printf("F3 Auto      : every %dms\n", AUTO_INTERVAL);
-    printf("F9 Aimbot    : FOV %d | smooth %.2f/%.2f | step %d | dead %d | react %d-%dms | HEAD %d%% | keep %dms\n",
-           FOV, AIM_SMOOTH, AIM_SMOOTH_FAR, AIM_MAX_STEP, AIM_DEADZONE,
+    printf("F9 Aimbot    : FOV %d | smooth %.2f/%.2f | step %d | snap %d | dead %d | react %d-%dms | HEAD %d%% | keep %dms\n",
+           FOV, AIM_SMOOTH, AIM_SMOOTH_FAR, AIM_MAX_STEP, AIM_SNAP_DIST, AIM_DEADZONE,
            AIM_REACT_MIN, AIM_REACT_MAX, AIM_HEAD, AIM_LOST_MS);
     printf("Quit         : F10\n");
     printf("Status       : OFF\n\n");
-    SetConsoleTitleA("Valorant Trigger+Aim [Purple] - OFF");
+    SetConsoleTitleA("Valorant Trigger+AimSTRONG [Purple] - OFF");
 
     bool trigOn = false, autoOn = false, aimOn = false;
     bool trigArmed = false;
@@ -445,8 +444,8 @@ int main(void) {
             printf("Aimbot F9: %s\n", aimOn ? "ON" : "OFF");
         }
         SetConsoleTitleA((trigOn || autoOn || aimOn)
-            ? "Valorant Trigger+Aim [Purple] - ON"
-            : "Valorant Trigger+Aim [Purple] - OFF");
+            ? "Valorant Trigger+AimSTRONG [Purple] - ON"
+            : "Valorant Trigger+AimSTRONG [Purple] - OFF");
 
         if (!isValorantForeground()) { Sleep(1); continue; }
 
@@ -517,21 +516,20 @@ int main(void) {
             }
         }
 
-        // ---------- F9 Aimbot (HEAD, reliable lock) ----------
+        // ---------- F9 Aimbot (STRONG HEAD LOCK) ----------
         if (aimOn) {
             AimPoint t;
             bool found = aimFind(t);
 
             if (found) {
                 if (!aimHas) {
-                    // قفل جديد: استجابة 7-18ms فقط
                     aimReactAt = now + (ULONGLONG)randRange(AIM_REACT_MIN, AIM_REACT_MAX);
                 }
                 aimLast = t;
                 aimHas = true;
                 aimLostAt = now;
             } else if (aimHas && now - aimLostAt > AIM_LOST_MS) {
-                aimHas = false;   // اختفى أكثر من 60ms -> فك القفل
+                aimHas = false;
             }
 
             if (aimHas && now >= aimReactAt) {
@@ -540,9 +538,16 @@ int main(void) {
                 int dist = (int)std::sqrt((double)(dx * dx + dy * dy));
 
                 if (dist > AIM_DEADZONE) {
-                    float smooth = (dist > AIM_FAR_DIST) ? AIM_SMOOTH_FAR : AIM_SMOOTH;
-                    float fx = dx * smooth;
-                    float fy = dy * smooth;
+                    float fx, fy;
+                    if (dist <= AIM_SNAP_DIST) {
+                        // قريب من الراس: سحب كامل (snap)
+                        fx = (float)dx;
+                        fy = (float)dy;
+                    } else {
+                        float smooth = (dist > AIM_FAR_DIST) ? AIM_SMOOTH_FAR : AIM_SMOOTH;
+                        fx = dx * smooth;
+                        fy = dy * smooth;
+                    }
                     float mag = (float)std::sqrt((double)(fx * fx + fy * fy));
                     if (mag > (float)AIM_MAX_STEP) {
                         fx *= (float)AIM_MAX_STEP / mag;
