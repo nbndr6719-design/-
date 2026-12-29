@@ -1,7 +1,7 @@
-// mw_head.cpp — رأس فقط، بدون طلق تلقائي// ============================================================================
-//  Valorant External TriggerBot (PURPLE) - recoil aware
+// ============================================================================
+//  Valorant External - Triggerbot F8 (2 shots / 1000ms, 20ms) + Auto F3 (30ms)
 //  File name: triggerbot.cpp
-//  Keys: F8 = ON/OFF, F10 = Quit
+//  Keys: F8 = Triggerbot, F3 = Auto (30ms react), F10 = Quit
 // ============================================================================
 
 #define WIN32_LEAN_AND_MEAN
@@ -24,19 +24,27 @@
 
 // -------------------- CONFIG --------------------
 // Enemy Highlight Color = PURPLE  RGB(250,100,250)
-#define PIX_TOL         70     // هامش اللون البنفسجي
-#define SCAN_RADIUS     5      // مربع 11x11 حول الكروسهير
-#define MIN_PIXELS      2      // أقل بكسلات بنفسجية للتطلق
-#define REACTION_MIN    15     // تأخير رد قبل الطلقة (مللي ثانية)
-#define REACTION_MAX    30
-#define SHOT_HOLD       25     // مدة الضغط
-#define SHOT_COOLDOWN   120    // فاصل بين الطلقات (يمنع الريكويل السريع)
+#define PIX_TOL         70
+#define SCAN_SIZE       17     // 17x17 حول الكروسهير (يطلق حتى لو الكروسهير مو على الجسم)
+#define TRIG_MIN        2      // أقل بكسلات بنفسجية داخل المربع
 
-#define KEY_TOGGLE      VK_F8
+#define TRIG_RMIN       20     // استجابة F8 = 20ms
+#define TRIG_RMAX       20
+#define TRIG_HOLD       25     // مدة الضغط
+
+#define TRIG_SHOTS      2      // طلقتين لكل دورة
+#define TRIG_GAP        120    // فاصل بين الطلقتين (مللي ثانية)
+#define TRIG_CYCLE      1000   // الدورة الجديدة كل ثانية
+
+#define F3_REACT        30     // استجابة F3 = 30ms
+#define AUTO_INTERVAL   500    // F3 يطلق كل 500ms
+
+#define KEY_TRIG_TOGGLE VK_F8
+#define KEY_AUTO_TOGGLE VK_F3
 #define KEY_QUIT        VK_F10
 // ------------------------------------------------
 
-static const int SCAN_SIZE = SCAN_RADIUS * 2 + 1;
+static const int RADIUS = SCAN_SIZE / 2;
 
 // -------------------- Interception API --------------------
 #define INTERCEPTION_MAX_KEYBOARD 10
@@ -87,7 +95,6 @@ static bool loadInterception(void) {
     }
     if (!dll) {
         printf("ERROR: cannot load interception.dll (x64).\n");
-        printf("       Copy interception.dll from Interception\\library\\x64\\ next to triggerbot.exe\n");
         return false;
     }
     ic_create_context  = reinterpret_cast<PFN_create_context>(GetProcAddress(dll, "interception_create_context"));
@@ -131,41 +138,31 @@ static void crosshairCenter(int& cx, int& cy) {
 
 // قراءة بكسل من البفر
 static inline bool bufTarget(int ox, int oy) {
-    if (ox < -SCAN_RADIUS || ox > SCAN_RADIUS || oy < -SCAN_RADIUS || oy > SCAN_RADIUS) return false;
+    if (ox < -RADIUS || ox > RADIUS || oy < -RADIUS || oy > RADIUS) return false;
     const unsigned char* p = (const unsigned char*)g_bits
-        + ((oy + SCAN_RADIUS) * SCAN_SIZE + (ox + SCAN_RADIUS)) * 4;
+        + ((oy + RADIUS) * SCAN_SIZE + (ox + RADIUS)) * 4;
     int r = p[2], g = p[1], b = p[0];
-    return (std::abs(r - 250) <= PIX_TOL &&
-            std::abs(g - 100) <= PIX_TOL &&
-            std::abs(b - 250) <= PIX_TOL);
+    return std::abs(r - 250) <= PIX_TOL &&
+           std::abs(g - 100) <= PIX_TOL &&
+           std::abs(b - 250) <= PIX_TOL;
 }
 
 // فحص واحد للشاشة
 static bool grabScreen(int cx, int cy) {
     if (!BitBlt(g_memDC, 0, 0, SCAN_SIZE, SCAN_SIZE, g_screenDC,
-                cx - SCAN_RADIUS, cy - SCAN_RADIUS, SRCCOPY))
+                cx - RADIUS, cy - RADIUS, SRCCOPY))
         return false;
     GdiFlush();
     return true;
 }
 
-// عدد البكسلات البنفسجية حول الكروسهير
+// عدد البكسلات البنفسجية داخل 17x17 حول الكروسهير
 static int trigCount(void) {
     int hits = 0;
-    for (int oy = -SCAN_RADIUS; oy <= SCAN_RADIUS; ++oy)
-        for (int ox = -SCAN_RADIUS; ox <= SCAN_RADIUS; ++ox)
+    for (int oy = -RADIUS; oy <= RADIUS; ++oy)
+        for (int ox = -RADIUS; ox <= RADIUS; ++ox)
             if (bufTarget(ox, oy)) ++hits;
     return hits;
-}
-
-// البكسل بالضبط تحت الكروسهير (للحماية من الريكويل)
-static bool centerIsTarget(int cx, int cy) {
-    COLORREF c = GetPixel(g_screenDC, cx, cy);
-    if (c == CLR_INVALID) return false;
-    int r = GetRValue(c), g = GetGValue(c), b = GetBValue(c);
-    return (std::abs(r - 250) <= PIX_TOL &&
-            std::abs(g - 100) <= PIX_TOL &&
-            std::abs(b - 250) <= PIX_TOL);
 }
 
 static void sendLeftClick(void) {
@@ -173,7 +170,7 @@ static void sendLeftClick(void) {
     std::memset(&s, 0, sizeof(s));
     s.state = INTERCEPTION_MOUSE_LEFT_BUTTON_DOWN;
     ic_send(g_ctx, g_mouse, reinterpret_cast<const InterceptionStroke*>(&s), 1);
-    Sleep(SHOT_HOLD);
+    Sleep(TRIG_HOLD);
     std::memset(&s, 0, sizeof(s));
     s.state = INTERCEPTION_MOUSE_LEFT_BUTTON_UP;
     ic_send(g_ctx, g_mouse, reinterpret_cast<const InterceptionStroke*>(&s), 1);
@@ -231,7 +228,7 @@ int main(void) {
     if (g_rng == 0) g_rng = 0x1234567u;
 
     printf("=====================================================\n");
-    printf("  Valorant External TriggerBot (PURPLE)\n");
+    printf("  Valorant External - Triggerbot (PURPLE)\n");
     printf("=====================================================\n");
 
     if (!loadInterception()) { timeEndPeriod(1); return 1; }
@@ -282,28 +279,40 @@ int main(void) {
     printf("Screen       : %d x %d  (center %d,%d)\n",
            GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN), cx, cy);
     printf("Color        : PURPLE (250,100,250) +/- %d\n", PIX_TOL);
-    printf("Scan         : %dx%d px, need %d px\n", SCAN_SIZE, SCAN_SIZE, MIN_PIXELS);
-    printf("Hotkeys      : F8 toggle, F10 quit\n");
+    printf("Scan         : %dx%d px, need %d px (fire even off-body)\n", SCAN_SIZE, SCAN_SIZE, TRIG_MIN);
+    printf("F8 Triggerbot: 20ms react | %d shots | %dms gap | %dms cycle\n",
+           TRIG_SHOTS, TRIG_GAP, TRIG_CYCLE);
+    printf("F3 Auto      : %dms react | every %dms\n", F3_REACT, AUTO_INTERVAL);
+    printf("Quit         : F10\n");
     printf("Status       : OFF\n\n");
     SetConsoleTitleA("Valorant TriggerBot [Purple] - OFF");
 
-    bool active = false;
-    bool armed = false;
-    bool justFired = false;
-    ULONGLONG readyAt = 0;
-    ULONGLONG nextShot = 0;
+    bool trigOn = false, autoOn = false;
+    bool trigArmed = false;
+    bool autoArmed = false;
+    int  trigShots = 0;
+    ULONGLONG trigReady = 0, trigCycleStart = 0, trigCycleEnd = 0, trigNextShot = 0;
+    ULONGLONG autoReady = 0, autoNext = 0;
 
     for (;;) {
         if (keyTapped(KEY_QUIT)) break;
 
-        if (keyTapped(KEY_TOGGLE)) {
-            active = !active;
-            armed = false;
-            justFired = false;
-            printf("Triggerbot: %s\n", active ? "ON" : "OFF");
-            SetConsoleTitleA(active ? "Valorant TriggerBot [Purple] - ON"
-                                    : "Valorant TriggerBot [Purple] - OFF");
+        if (keyTapped(KEY_TRIG_TOGGLE)) {
+            trigOn = !trigOn;
+            trigArmed = false;
+            trigShots = 0;
+            trigReady = trigCycleEnd = trigNextShot = 0;
+            printf("Triggerbot F8: %s\n", trigOn ? "ON" : "OFF");
         }
+        if (keyTapped(KEY_AUTO_TOGGLE)) {
+            autoOn = !autoOn;
+            autoArmed = false;
+            autoReady = autoNext = 0;
+            printf("Auto F3: %s\n", autoOn ? "ON" : "OFF");
+        }
+        SetConsoleTitleA((trigOn || autoOn)
+            ? "Valorant TriggerBot [Purple] - ON"
+            : "Valorant TriggerBot [Purple] - OFF");
 
         if (!isValorantForeground()) { Sleep(1); continue; }
 
@@ -313,27 +322,67 @@ int main(void) {
 
         ULONGLONG now = GetTickCount64();
 
-        // إذا أنت launched بنفسك، لا يدخل التريكتر
+        // إذا أنت ضاغط زر الإطلاق بنفسك، لا يدخل التريكتر والأوتو
         if ((GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0) { Sleep(1); continue; }
 
-        bool centerTarget = centerIsTarget(tx, ty);
+        bool hasTarget = (trigCount() >= TRIG_MIN);
 
-        if (centerTarget) {
-            if (!armed && !justFired) {
-                armed = true;
-                readyAt = now + (ULONGLONG)randRange(REACTION_MIN, REACTION_MAX);
+        // ---------- F8 Triggerbot: 20ms react + 2 shots per 1000ms ----------
+        if (trigOn) {
+            if (trigShots == 0) {
+                if (now >= trigCycleEnd) {
+                    if (hasTarget) {
+                        if (!trigArmed) {
+                            trigArmed = true;
+                            trigReady = now + (ULONGLONG)randRange(TRIG_RMIN, TRIG_RMAX);
+                        }
+                        if (now >= trigReady) {
+                            sendLeftClick();
+                            trigCycleStart = GetTickCount64();
+                            trigShots = 1;
+                            trigArmed = false;
+                            trigNextShot = trigCycleStart + TRIG_GAP;
+                        }
+                    } else {
+                        trigArmed = false;
+                        trigReady = 0;
+                    }
+                }
+            } else {
+                if (now >= trigNextShot) {
+                    if (hasTarget) {
+                        sendLeftClick();
+                        ++trigShots;
+                    } else {
+                        trigShots = TRIG_SHOTS;   // انقطع الهدف: كنسل باقي الدفعة
+                    }
+                    if (trigShots >= TRIG_SHOTS) {
+                        trigShots = 0;
+                        trigCycleEnd = trigCycleStart + TRIG_CYCLE;
+                    } else {
+                        trigNextShot = GetTickCount64() + TRIG_GAP;
+                    }
+                }
             }
-            if (armed && now >= readyAt && now >= nextShot) {
-                sendLeftClick();
-                nextShot = GetTickCount64() + SHOT_COOLDOWN;
-                armed = false;
-                justFired = true;
+        }
+
+        // ---------- F3 Auto: 30ms react, then every 500ms ----------
+        if (autoOn && now >= autoNext) {
+            if (hasTarget) {
+                if (!autoArmed) {
+                    autoArmed = true;
+                    autoReady = now + F3_REACT;
+                }
+                if (now >= autoReady) {
+                    sendLeftClick();
+                    autoNext = GetTickCount64() + AUTO_INTERVAL;
+                    autoArmed = false;
+                    autoReady = 0;
+                }
+            } else {
+                autoArmed = false;
+                autoReady = 0;
             }
-        } else {
-            // خرج الكروسهير عن الهدف (الريكويل رفعه) — أطفئ الاستعداد ليطلق فقط لما ينزل ثانية
-            armed = false;
-            justFired = false;
-            readyAt = 0;
         }
 
         Sleep(1);
