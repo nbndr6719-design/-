@@ -1,7 +1,11 @@
 // ============================================================================
-//  Valorant External - Triggerbot F8 (2 shots / 1000ms, 20ms) + Auto F3 (30ms)
+//  Valorant External - Triggerbot F8 + Auto F3 + LEGIT Head Aimbot F9 (PURPLE)
 //  File name: triggerbot.cpp
-//  Keys: F8 = Triggerbot, F3 = Auto (30ms react), F10 = Quit
+//  Keys: F8 = Triggerbot (2 shots / 1000 ms)
+//        F3 = Auto trigger (every 500 ms)
+//        F9 = Aimbot LEGIT (HEAD, smooth, reaction delay, no auto-fire)
+//        F10 = Quit
+//  Reaction + click hold delays: 7-18 ms
 // ============================================================================
 
 #define WIN32_LEAN_AND_MEAN
@@ -15,6 +19,7 @@
 #include <cstring>
 #include <cstdlib>
 #include <cstdint>
+#include <cmath>
 
 #ifdef _MSC_VER
 #pragma comment(lib, "user32.lib")
@@ -25,26 +30,45 @@
 // -------------------- CONFIG --------------------
 // Enemy Highlight Color = PURPLE  RGB(250,100,250)
 #define PIX_TOL         70
-#define SCAN_SIZE       17     // 17x17 حول الكروسهير (يطلق حتى لو الكروسهير مو على الجسم)
-#define TRIG_MIN        2      // أقل بكسلات بنفسجية داخل المربع
+#define FOV             150      // نطاق الفحص حول الكروسهير
 
-#define TRIG_RMIN       20     // استجابة F8 = 20ms
-#define TRIG_RMAX       20
-#define TRIG_HOLD       25     // مدة الضغط
+// Triggerbot
+#define TRIG_RADIUS     8        // 17x17 حول الكروسهير
+#define TRIG_MIN        2        // أقل بكسلات بنفسجية
 
-#define TRIG_SHOTS      2      // طلقتين لكل دورة
-#define TRIG_GAP        120    // فاصل بين الطلقتين (مللي ثانية)
-#define TRIG_CYCLE      1000   // الدورة الجديدة كل ثانية
+// كل الاستجابات وضغطة الكلك 7-18 ms
+#define DELAY_MIN       7
+#define DELAY_MAX       18
 
-#define F3_REACT        30     // استجابة F3 = 30ms
-#define AUTO_INTERVAL   500    // F3 يطلق كل 500ms
+#define TRIG_SHOTS      2        // طلقتين لكل دورة
+#define TRIG_GAP        120      // فاصل بين الطلقتين (ms)
+#define TRIG_CYCLE      1000     // دورة جديدة كل ثانية
+
+#define AUTO_INTERVAL   500      // F3 يطلق كل 500 ms
+
+// Aimbot (F9) - LEGIT HEAD
+#define AIM_MIN_PIX     6        // أقل بكسلات لاعتبار الهدف موجود
+#define AIM_HEAD        15       // أعلى 15% من الجسم = الراس فقط
+#define AIM_HEAD_DROP   1        // نزول بسيط داخل الراس (بكسل)
+#define AIM_SMOOTH      0.25f    // LEGIT: سحب ناعم بطيء (0.20 أبطأ / 0.40 أسرع)
+#define AIM_MAX_STEP    14       // LEGIT: أقصى حركة للفريم (مافيه نطة)
+#define AIM_DEADZONE    3        // يقف لما يوصل قريب من الراس
+#define AIM_JITTER      1        // اهتزاز يد ±1 بكسل
+#define AIM_REACT_MIN   40       // LEGIT: تأخير رد فعل بشري قبل السحب
+#define AIM_REACT_MAX   90
+#define AIM_BRIDGE      2        // جسر الفجوات في حدود الجسم (بكسل)
 
 #define KEY_TRIG_TOGGLE VK_F8
 #define KEY_AUTO_TOGGLE VK_F3
+#define KEY_AIM_TOGGLE  VK_F9
 #define KEY_QUIT        VK_F10
 // ------------------------------------------------
 
-static const int RADIUS = SCAN_SIZE / 2;
+static const int SCAN_SIZE = FOV * 2 + 1;   // 301
+
+// BFS buffers لتتبع جسم الهدف كامل
+static unsigned char g_seen[SCAN_SIZE * SCAN_SIZE];
+static int           g_queue[SCAN_SIZE * SCAN_SIZE];
 
 // -------------------- Interception API --------------------
 #define INTERCEPTION_MAX_KEYBOARD 10
@@ -136,21 +160,21 @@ static void crosshairCenter(int& cx, int& cy) {
     cy = GetSystemMetrics(SM_CYSCREEN) / 2;
 }
 
-// قراءة بكسل من البفر
+// قراءة بكسل من البفر (ox,oy إزاحة عن وسط الكروسهير)
 static inline bool bufTarget(int ox, int oy) {
-    if (ox < -RADIUS || ox > RADIUS || oy < -RADIUS || oy > RADIUS) return false;
+    if (ox < -FOV || ox > FOV || oy < -FOV || oy > FOV) return false;
     const unsigned char* p = (const unsigned char*)g_bits
-        + ((oy + RADIUS) * SCAN_SIZE + (ox + RADIUS)) * 4;
+        + ((oy + FOV) * SCAN_SIZE + (ox + FOV)) * 4;
     int r = p[2], g = p[1], b = p[0];
     return std::abs(r - 250) <= PIX_TOL &&
            std::abs(g - 100) <= PIX_TOL &&
            std::abs(b - 250) <= PIX_TOL;
 }
 
-// فحص واحد للشاشة
+// فحص واحد للشاشة 301x301
 static bool grabScreen(int cx, int cy) {
     if (!BitBlt(g_memDC, 0, 0, SCAN_SIZE, SCAN_SIZE, g_screenDC,
-                cx - RADIUS, cy - RADIUS, SRCCOPY))
+                cx - FOV, cy - FOV, SRCCOPY))
         return false;
     GdiFlush();
     return true;
@@ -159,8 +183,8 @@ static bool grabScreen(int cx, int cy) {
 // عدد البكسلات البنفسجية داخل 17x17 حول الكروسهير
 static int trigCount(void) {
     int hits = 0;
-    for (int oy = -RADIUS; oy <= RADIUS; ++oy)
-        for (int ox = -RADIUS; ox <= RADIUS; ++ox)
+    for (int oy = -TRIG_RADIUS; oy <= TRIG_RADIUS; ++oy)
+        for (int ox = -TRIG_RADIUS; ox <= TRIG_RADIUS; ++ox)
             if (bufTarget(ox, oy)) ++hits;
     return hits;
 }
@@ -170,12 +194,108 @@ static void sendLeftClick(void) {
     std::memset(&s, 0, sizeof(s));
     s.state = INTERCEPTION_MOUSE_LEFT_BUTTON_DOWN;
     ic_send(g_ctx, g_mouse, reinterpret_cast<const InterceptionStroke*>(&s), 1);
-    Sleep(TRIG_HOLD);
+    Sleep(randRange(DELAY_MIN, DELAY_MAX));   // ضغطة الكلك 7-18ms
     std::memset(&s, 0, sizeof(s));
     s.state = INTERCEPTION_MOUSE_LEFT_BUTTON_UP;
     ic_send(g_ctx, g_mouse, reinterpret_cast<const InterceptionStroke*>(&s), 1);
 }
 
+static void moveMouseRelative(int x, int y) {
+    INPUT in = {0};
+    in.type = INPUT_MOUSE;
+    in.mi.dwFlags = MOUSEEVENTF_MOVE;
+    in.mi.dx = x;
+    in.mi.dy = y;
+    SendInput(1, &in, sizeof(INPUT));
+}
+
+// ==================== Aimbot (LEGIT HEAD) ====================
+struct AimPoint { int dx, dy; };
+
+// 1) أقرب بكسل بنفسجي للكروسهير
+// 2) BFS يجمع كل حدود جسم الهدف المتصلة به (مع جسر فجوات AIM_BRIDGE)
+// 3) يأخذ متوسط أعلى AIM_HEAD% فقط = الراس
+static bool aimFind(AimPoint& out) {
+    const int F2 = FOV * FOV;
+    int bestD2 = 0x7fffffff, bx = 0, by = 0;
+
+    for (int oy = -FOV; oy <= FOV; ++oy) {
+        int maxx = (int)std::sqrt((double)(F2 - oy * oy));
+        for (int ox = -maxx; ox <= maxx; ++ox) {
+            if (!bufTarget(ox, oy)) continue;
+            int d2 = ox * ox + oy * oy;
+            if (d2 < bestD2) { bestD2 = d2; bx = ox; by = oy; }
+        }
+    }
+    if (bestD2 == 0x7fffffff) return false;
+
+    // BFS على جسم الهدف كامل
+    std::memset(g_seen, 0, sizeof(g_seen));
+    int qh = 0, qt = 0;
+    int start = (by + FOV) * SCAN_SIZE + (bx + FOV);
+    g_seen[start] = 1;
+    g_queue[qt++] = start;
+
+    int minY = by, maxY = by;
+    while (qh < qt) {
+        int idx = g_queue[qh++];
+        int py = idx / SCAN_SIZE - FOV;
+        int px = idx % SCAN_SIZE - FOV;
+        if (py < minY) minY = py;
+        if (py > maxY) maxY = py;
+
+        for (int dy = -AIM_BRIDGE; dy <= AIM_BRIDGE; ++dy) {
+            for (int dx = -AIM_BRIDGE; dx <= AIM_BRIDGE; ++dx) {
+                if (!dx && !dy) continue;
+                int nx = px + dx, ny = py + dy;
+                if (nx < -FOV || nx > FOV || ny < -FOV || ny > FOV) continue;
+                int nidx = (ny + FOV) * SCAN_SIZE + (nx + FOV);
+                if (g_seen[nidx]) continue;
+                if (!bufTarget(nx, ny)) continue;
+                g_seen[nidx] = 1;
+                g_queue[qt++] = nidx;
+            }
+        }
+    }
+
+    if (qt < AIM_MIN_PIX) return false;
+
+    // أعلى AIM_HEAD% من الجسم = الراس (بدون الكتوف)
+    int height = maxY - minY + 1;
+    int band = (height * AIM_HEAD) / 100;
+    if (band < 3) band = 3;
+    int topLimit = minY + band - 1;
+
+    long hx = 0, hy = 0;
+    int hn = 0;
+    for (int i = 0; i < qt; ++i) {
+        int idx = g_queue[i];
+        int py = idx / SCAN_SIZE - FOV;
+        if (py > topLimit) continue;
+        int px = idx % SCAN_SIZE - FOV;
+        hx += px;
+        hy += py;
+        ++hn;
+    }
+
+    if (hn <= 0) {   // احتياط: متوسط الجسم كله
+        long sx = 0, sy = 0;
+        for (int i = 0; i < qt; ++i) {
+            int idx = g_queue[i];
+            sx += idx % SCAN_SIZE - FOV;
+            sy += idx / SCAN_SIZE - FOV;
+        }
+        out.dx = (int)(sx / qt);
+        out.dy = (int)(sy / qt);
+        return true;
+    }
+
+    out.dx = (int)(hx / hn);
+    out.dy = (int)(hy / hn) + AIM_HEAD_DROP;
+    return true;
+}
+
+// ==================== Foreground check ====================
 static bool isValorantForeground(void) {
     HWND fg = GetForegroundWindow();
     if (!fg) return false;
@@ -228,7 +348,7 @@ int main(void) {
     if (g_rng == 0) g_rng = 0x1234567u;
 
     printf("=====================================================\n");
-    printf("  Valorant External - Triggerbot (PURPLE)\n");
+    printf("  Valorant External - Trigger + Auto + LEGIT Head Aimbot\n");
     printf("=====================================================\n");
 
     if (!loadInterception()) { timeEndPeriod(1); return 1; }
@@ -279,20 +399,23 @@ int main(void) {
     printf("Screen       : %d x %d  (center %d,%d)\n",
            GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN), cx, cy);
     printf("Color        : PURPLE (250,100,250) +/- %d\n", PIX_TOL);
-    printf("Scan         : %dx%d px, need %d px (fire even off-body)\n", SCAN_SIZE, SCAN_SIZE, TRIG_MIN);
-    printf("F8 Triggerbot: 20ms react | %d shots | %dms gap | %dms cycle\n",
+    printf("Delays       : %d-%d ms (react F8, react F3, click hold)\n", DELAY_MIN, DELAY_MAX);
+    printf("F8 Triggerbot: %d shots | %dms gap | %dms cycle\n",
            TRIG_SHOTS, TRIG_GAP, TRIG_CYCLE);
-    printf("F3 Auto      : %dms react | every %dms\n", F3_REACT, AUTO_INTERVAL);
+    printf("F3 Auto      : every %dms\n", AUTO_INTERVAL);
+    printf("F9 Aimbot LEGIT: FOV %d | smooth %.2f | maxstep %d | dead %d | react %d-%dms | HEAD top %d%%\n",
+           FOV, AIM_SMOOTH, AIM_MAX_STEP, AIM_DEADZONE, AIM_REACT_MIN, AIM_REACT_MAX, AIM_HEAD);
     printf("Quit         : F10\n");
     printf("Status       : OFF\n\n");
-    SetConsoleTitleA("Valorant TriggerBot [Purple] - OFF");
+    SetConsoleTitleA("Valorant Trigger+AimLEGIT [Purple] - OFF");
 
-    bool trigOn = false, autoOn = false;
+    bool trigOn = false, autoOn = false, aimOn = false;
     bool trigArmed = false;
     bool autoArmed = false;
+    bool aimArmed = false;
     int  trigShots = 0;
     ULONGLONG trigReady = 0, trigCycleStart = 0, trigCycleEnd = 0, trigNextShot = 0;
-    ULONGLONG autoReady = 0, autoNext = 0;
+    ULONGLONG autoReady = 0, autoNext = 0, aimStart = 0;
 
     for (;;) {
         if (keyTapped(KEY_QUIT)) break;
@@ -310,9 +433,14 @@ int main(void) {
             autoReady = autoNext = 0;
             printf("Auto F3: %s\n", autoOn ? "ON" : "OFF");
         }
-        SetConsoleTitleA((trigOn || autoOn)
-            ? "Valorant TriggerBot [Purple] - ON"
-            : "Valorant TriggerBot [Purple] - OFF");
+        if (keyTapped(KEY_AIM_TOGGLE)) {
+            aimOn = !aimOn;
+            aimArmed = false;
+            printf("Aimbot F9 (LEGIT): %s\n", aimOn ? "ON" : "OFF");
+        }
+        SetConsoleTitleA((trigOn || autoOn || aimOn)
+            ? "Valorant Trigger+AimLEGIT [Purple] - ON"
+            : "Valorant Trigger+AimLEGIT [Purple] - OFF");
 
         if (!isValorantForeground()) { Sleep(1); continue; }
 
@@ -322,19 +450,17 @@ int main(void) {
 
         ULONGLONG now = GetTickCount64();
 
-        // إذا أنت ضاغط زر الإطلاق بنفسك، لا يدخل التريكتر والأوتو
-        if ((GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0) { Sleep(1); continue; }
-
+        bool userFiring = (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
         bool hasTarget = (trigCount() >= TRIG_MIN);
 
-        // ---------- F8 Triggerbot: 20ms react + 2 shots per 1000ms ----------
-        if (trigOn) {
+        // ---------- F8 Triggerbot ----------
+        if (trigOn && !userFiring) {
             if (trigShots == 0) {
                 if (now >= trigCycleEnd) {
                     if (hasTarget) {
                         if (!trigArmed) {
                             trigArmed = true;
-                            trigReady = now + (ULONGLONG)randRange(TRIG_RMIN, TRIG_RMAX);
+                            trigReady = now + (ULONGLONG)randRange(DELAY_MIN, DELAY_MAX);
                         }
                         if (now >= trigReady) {
                             sendLeftClick();
@@ -354,7 +480,7 @@ int main(void) {
                         sendLeftClick();
                         ++trigShots;
                     } else {
-                        trigShots = TRIG_SHOTS;   // انقطع الهدف: كنسل باقي الدفعة
+                        trigShots = TRIG_SHOTS;
                     }
                     if (trigShots >= TRIG_SHOTS) {
                         trigShots = 0;
@@ -366,12 +492,12 @@ int main(void) {
             }
         }
 
-        // ---------- F3 Auto: 30ms react, then every 500ms ----------
-        if (autoOn && now >= autoNext) {
+        // ---------- F3 Auto ----------
+        if (autoOn && !userFiring && now >= autoNext) {
             if (hasTarget) {
                 if (!autoArmed) {
                     autoArmed = true;
-                    autoReady = now + F3_REACT;
+                    autoReady = now + (ULONGLONG)randRange(DELAY_MIN, DELAY_MAX);
                 }
                 if (now >= autoReady) {
                     sendLeftClick();
@@ -382,6 +508,39 @@ int main(void) {
             } else {
                 autoArmed = false;
                 autoReady = 0;
+            }
+        }
+
+        // ---------- F9 Aimbot LEGIT (HEAD) ----------
+        if (aimOn) {
+            AimPoint t;
+            if (aimFind(t)) {
+                if (!aimArmed) {
+                    // رد فعل بشري: ما يسحب فوراً، ينتظر 40-90ms
+                    aimArmed = true;
+                    aimStart = now + (ULONGLONG)randRange(AIM_REACT_MIN, AIM_REACT_MAX);
+                }
+                if (now >= aimStart) {
+                    int dist = (int)std::sqrt((double)(t.dx * t.dx + t.dy * t.dy));
+                    if (dist > AIM_DEADZONE) {
+                        float fx = t.dx * AIM_SMOOTH;
+                        float fy = t.dy * AIM_SMOOTH;
+                        float mag = (float)std::sqrt((double)(fx * fx + fy * fy));
+                        if (mag > (float)AIM_MAX_STEP) {
+                            fx *= (float)AIM_MAX_STEP / mag;
+                            fy *= (float)AIM_MAX_STEP / mag;
+                        }
+                        int mx = (int)fx;
+                        int my = (int)fy;
+                        if (mx == 0 && fx != 0.0f) mx = (fx > 0) ? 1 : -1;
+                        if (my == 0 && fy != 0.0f) my = (fy > 0) ? 1 : -1;
+                        mx += randRange(-AIM_JITTER, AIM_JITTER);
+                        my += randRange(-AIM_JITTER, AIM_JITTER);
+                        moveMouseRelative(mx, my);
+                    }
+                }
+            } else {
+                aimArmed = false;
             }
         }
 
