@@ -1,11 +1,7 @@
 // ============================================================================
-//  Valorant TriggerBot + Neck Aimbot (calm glide) + SHERIFF Recoil
+//  Valorant TriggerBot + Neck Aimbot (calm) - FAST BURST + Recoil
 //  File name: triggerbot.cpp
-//  Keys:
-//    F7  = Aimbot ON / OFF   (neck lock, smooth, dips below aim on each shot)
-//    F8  = Triggerbot ON / OFF
-//    F9  = Sample colors at crosshair (calibration)
-//    F10 = Quit
+//  Keys: F7 = Aimbot | F8 = Trigger (4-shot fast burst) | F9 = Sample | F10 = Quit
 // ============================================================================
 
 #define WIN32_LEAN_AND_MEAN
@@ -29,36 +25,30 @@
 
 // --------------------------------- CONFIG -----------------------------------
 #define ENEMY_COLOR      1
-#define COLOR_TOLERANCE  65    // max difference per channel (0-255)
+#define COLOR_TOLERANCE  65
 
-// ---- Triggerbot (same pixel reading as your original file) ----
-#define SCAN_RADIUS      8     // 17x17 box around the crosshair
+// ---- Triggerbot (FAST BURST) ----
+#define SCAN_RADIUS      8     // 17x17
 #define MIN_PIXELS       2
-#define REACTION_MIN     15
-#define REACTION_MAX     30
-#define SHOT_HOLD        30
-#define SHOT_COOLDOWN    250   // SHERIFF fire interval (ms) = 4 shots/sec
+#define REACT_MIN        7     // reaction 7-18 ms
+#define REACT_MAX        18
+#define SHOT_HOLD        12    // click hold (ms)
+#define TRIG_BURST       4     // 4 shots per burst
+#define TRIG_GAP         30    // ms between shots inside the burst
+#define TRIG_CYCLE       450   // ms before the next burst
 
-// ---- Aimbot (true neck + calm glide) ----
-#define AIM_FOV          200   // 401x401 scan around crosshair
+// ---- Aimbot (neck + calm glide) ----
+#define AIM_FOV          200
 #define AIM_MIN_PIX      6
 #define AIM_BRIDGE       3
 #define AIM_STICK_RADIUS 70
 #define AIM_LOST_MS      150
-
-// Neck finder: narrowest silhouette row under the head
 #define AIM_NECK_ZONE_TOP  12
 #define AIM_NECK_ZONE_BOT  33
 #define AIM_NECK_NUDGE     1
-
-// Fallback for tiny bodies
 #define AIM_HEAD_PCT     30
 #define AIM_HEAD_INSET   50
-
-// Target smoothing (kills frame-to-frame shake)
 #define AIM_TGT_ALPHA    0.28f
-
-// Human glide (no hard snap)
 #define AIM_SMOOTH_NEAR  0.28f
 #define AIM_SMOOTH_FAR   0.50f
 #define AIM_SPEED_NEAR   750.0f
@@ -69,21 +59,18 @@
 #define AIM_MAX_STEP     24
 #define AIM_RAMP_MS      150
 #define AIM_DEADZONE     2.0f
-
-// Slow hand noise (every 220-380 ms only)
 #define AIM_NOISE_MIN_MS 220
 #define AIM_NOISE_MAX_MS 380
 #define AIM_NOISE_PX     1
-
 #define AIM_REACT_MIN    7
 #define AIM_REACT_MAX    18
 
-// ---- Recoil tuned for SHERIFF (semi-auto, heavy vertical kick) ----
-#define RECOIL_STEP      10    // px kept below the neck per shot
-#define RECOIL_MAX       40    // max accumulated dip
-#define RECOIL_KICK      8     // instant downward kick on each shot
-#define RECOIL_HOLD      130   // ms to keep the dip after the last shot
-#define RECOIL_DECAY     0.10f // px per ms -> back on neck before next shot
+// ---- Recoil (fast burst) ----
+#define RECOIL_STEP      9
+#define RECOIL_MAX       40
+#define RECOIL_KICK      6
+#define RECOIL_HOLD      120
+#define RECOIL_DECAY     0.12f
 
 #define OFFSET_X         0
 #define OFFSET_Y         0
@@ -102,9 +89,9 @@ static const int TARGET_R = 255, TARGET_G = 255, TARGET_B = 0;
 #error "ENEMY_COLOR must be 1 (Purple) or 2 (Yellow)"
 #endif
 
-static const int AIM_SCAN_SIZE = AIM_FOV * 2 + 1;   // 401
+static const int AIM_SCAN_SIZE = AIM_FOV * 2 + 1;
 
-// -------------------- Interception API (loaded at runtime) ------------------
+// -------------------- Interception API --------------------
 #define INTERCEPTION_MAX_KEYBOARD 10
 #define INTERCEPTION_MAX_MOUSE    10
 #define INTERCEPTION_MOUSE(i)     (INTERCEPTION_MAX_KEYBOARD + (i) + 1)
@@ -153,7 +140,6 @@ static bool loadInterception(void) {
     }
     if (!dll) {
         printf("ERROR: cannot load interception.dll (x64).\n");
-        printf("       Copy interception.dll from Interception\\library\\x64\\ next to triggerbot.exe\n");
         return false;
     }
     ic_create_context  = reinterpret_cast<PFN_create_context>(GetProcAddress(dll, "interception_create_context"));
@@ -161,7 +147,7 @@ static bool loadInterception(void) {
     ic_send            = reinterpret_cast<PFN_send>(GetProcAddress(dll, "interception_send"));
     ic_get_hardware_id = reinterpret_cast<PFN_get_hardware_id>(GetProcAddress(dll, "interception_get_hardware_id"));
     if (!ic_create_context || !ic_destroy_context || !ic_send || !ic_get_hardware_id) {
-        printf("ERROR: interception.dll is missing expected functions (use the x64 build).\n");
+        printf("ERROR: interception.dll missing expected functions (use x64 build).\n");
         return false;
     }
     return true;
@@ -180,7 +166,7 @@ static int                 g_shots    = 0;
 static HWND                g_fgHwnd   = nullptr;
 static bool                g_fgIsVal  = false;
 
-static float               g_recoil      = 0.0f;  // downward aim pull (px)
+static float               g_recoil      = 0.0f;
 static ULONGLONG           g_lastShotAt  = 0;
 
 static float               g_aimSx    = 0.0f, g_aimSy = 0.0f;
@@ -269,7 +255,6 @@ static void sendLeftClick(void) {
     ic_send(g_ctx, g_mouse, reinterpret_cast<const InterceptionStroke*>(&s), 1);
     ++g_shots;
 
-    // Sheriff recoil: kick فوري + إزاحة تبقى تحت الرقبة
     g_recoil += (float)RECOIL_STEP;
     if (g_recoil > (float)RECOIL_MAX) g_recoil = (float)RECOIL_MAX;
     g_lastShotAt = GetTickCount64();
@@ -278,7 +263,7 @@ static void sendLeftClick(void) {
     g_aimSy -= (float)RECOIL_KICK;
 }
 
-// ===================== Aimbot (neck + calm glide) ===========================
+// ===================== Aimbot ===========================
 struct AimPoint { int dx, dy, pixels; };
 
 static bool aimFind(AimPoint& out, bool hasLast, int lastDx, int lastDy) {
@@ -370,7 +355,6 @@ static bool aimFind(AimPoint& out, bool hasLast, int lastDx, int lastDy) {
     int tx = 0, ty = 0;
     bool gotNeck = false;
 
-    // ---- true neck: narrowest row under the head ----
     if (height >= 26) {
         int z0 = minY + (height * AIM_NECK_ZONE_TOP) / 100;
         int z1 = minY + (height * AIM_NECK_ZONE_BOT) / 100;
@@ -390,7 +374,6 @@ static bool aimFind(AimPoint& out, bool hasLast, int lastDx, int lastDy) {
         }
     }
 
-    // ---- fallback: top band centroid + inset ----
     if (!gotNeck) {
         int band = (height * AIM_HEAD_PCT) / 100;
         if (band < 3) band = 3;
@@ -558,7 +541,7 @@ int main(void) {
     if (g_rng == 0) g_rng = 0x1234567u;
 
     printf("=====================================================\n");
-    printf("  Valorant TriggerBot + Neck Aimbot (calm) + SHERIFF Recoil\n");
+    printf("  Valorant TriggerBot (FAST BURST) + Neck Aimbot\n");
     printf("=====================================================\n");
 
     if (!loadInterception()) { timeEndPeriod(1); return 1; }
@@ -566,8 +549,7 @@ int main(void) {
     g_ctx = ic_create_context();
     if (!g_ctx) {
         printf("ERROR: interception_create_context() failed.\n");
-        printf("  1) Install driver as admin then reboot.\n");
-        printf("  2) Start triggerbot.exe as administrator.\n");
+        printf("  Run as admin: install-interception.exe /install, then reboot.\n");
         timeEndPeriod(1);
         return 1;
     }
@@ -611,23 +593,21 @@ int main(void) {
            GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN), cx, cy);
     printf("Color        : RGB(%d,%d,%d) +/- %d (Purple)\n",
            TARGET_R, TARGET_G, TARGET_B, COLOR_TOLERANCE);
-    printf("Triggerbot   : F8 | 17x17 | need %d px | reaction %d-%d ms | cooldown %d ms (Sheriff)\n",
-           MIN_PIXELS, REACTION_MIN, REACTION_MAX, SHOT_COOLDOWN);
-    printf("Aimbot       : F7 | NECK %d-%d%% | bridge %d | smooth %.2f/%.2f | speed %.0f/%.0f | ramp %d ms | noise %d-%d ms\n",
-           AIM_NECK_ZONE_TOP, AIM_NECK_ZONE_BOT, AIM_BRIDGE,
-           AIM_SMOOTH_NEAR, AIM_SMOOTH_FAR, AIM_SPEED_NEAR, AIM_SPEED_FAR,
-           AIM_RAMP_MS, AIM_NOISE_MIN_MS, AIM_NOISE_MAX_MS);
-    printf("Recoil drop  : %d px/shot (+%d kick) | max %d px | hold %d ms | decay %.2f px/ms\n",
-           RECOIL_STEP, RECOIL_KICK, RECOIL_MAX, RECOIL_HOLD, RECOIL_DECAY);
+    printf("Triggerbot   : F8 | react %d-%d ms | burst %d shots | gap %d ms | cycle %d ms\n",
+           REACT_MIN, REACT_MAX, TRIG_BURST, TRIG_GAP, TRIG_CYCLE);
+    printf("Aimbot       : F7 | NECK | smooth %.2f/%.2f | speed %.0f/%.0f\n",
+           AIM_SMOOTH_NEAR, AIM_SMOOTH_FAR, AIM_SPEED_NEAR, AIM_SPEED_FAR);
+    printf("Recoil drop  : %d px/shot (+%d kick) | max %d px | decay %.2f px/ms\n",
+           RECOIL_STEP, RECOIL_KICK, RECOIL_MAX, RECOIL_DECAY);
     printf("Sample color : F9 | Quit : F10\n");
     printf("Status       : OFF\n\n");
-    SetConsoleTitleA("Valorant Trigger+Aim [Sheriff Recoil] - OFF");
+    SetConsoleTitleA("Valorant Trigger Burst + Aim - OFF");
 
     bool trigOn = false;
     bool aimOn  = false;
     bool trigArmed = false;
     ULONGLONG trigReadyAt = 0;
-    ULONGLONG nextShotAt = 0;
+    ULONGLONG trigCycleEnd = 0;
 
     bool aimHas = false;
     AimPoint aimLast = {0, 0, 0};
@@ -645,8 +625,8 @@ int main(void) {
             trigOn = !trigOn;
             trigArmed = false;
             printf("Trigger: %s\n", trigOn ? "ON" : "OFF");
-            SetConsoleTitleA((trigOn || aimOn) ? "Valorant Trigger+Aim [Sheriff Recoil] - ON"
-                                               : "Valorant Trigger+Aim [Sheriff Recoil] - OFF");
+            SetConsoleTitleA((trigOn || aimOn) ? "Valorant Trigger Burst + Aim - ON"
+                                               : "Valorant Trigger Burst + Aim - OFF");
         }
 
         if (keyTapped(KEY_AIM_TOGGLE)) {
@@ -657,8 +637,8 @@ int main(void) {
             g_noiseX = g_noiseY = 0;
             noiseAt = 0;
             printf("Aimbot : %s\n", aimOn ? "ON" : "OFF");
-            SetConsoleTitleA((trigOn || aimOn) ? "Valorant Trigger+Aim [Sheriff Recoil] - ON"
-                                               : "Valorant Trigger+Aim [Sheriff Recoil] - OFF");
+            SetConsoleTitleA((trigOn || aimOn) ? "Valorant Trigger Burst + Aim - ON"
+                                               : "Valorant Trigger Burst + Aim - OFF");
         }
 
         if (keyTapped(KEY_SAMPLE)) sampleColors();
@@ -683,7 +663,6 @@ int main(void) {
         if (dt == 0) dt = 1;
         lastFrame = now;
 
-        // recoil recovery when not shooting (Sheriff: back on neck by ~230ms)
         if (g_recoil > 0.0f && (now - g_lastShotAt) > RECOIL_HOLD) {
             g_recoil -= RECOIL_DECAY * (float)dt;
             if (g_recoil < 0.0f) g_recoil = 0.0f;
@@ -691,17 +670,21 @@ int main(void) {
 
         bool userFiring = (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
 
-        // ---------- Triggerbot (F8) ----------
-        if (trigOn && !userFiring && now >= nextShotAt) {
-            int hits = countTargetPixels();
-            if (hits >= MIN_PIXELS) {
+        // ---------- Triggerbot (F8) : FAST BURST ----------
+        if (trigOn && !userFiring && now >= trigCycleEnd) {
+            bool hasTarget = (countTargetPixels() >= MIN_PIXELS);
+            if (hasTarget) {
                 if (!trigArmed) {
                     trigArmed = true;
-                    trigReadyAt = now + (ULONGLONG)randRange(REACTION_MIN, REACTION_MAX);
+                    trigReadyAt = now + (ULONGLONG)randRange(REACT_MIN, REACT_MAX);
                 }
                 if (now >= trigReadyAt) {
-                    sendLeftClick();     // Sheriff: kick 8 + dip 10 تحت الرقبة
-                    nextShotAt = GetTickCount64() + SHOT_COOLDOWN;
+                    // 4 طلقات ورا بعض: فاصل 30ms فقط بين الطلقات
+                    for (int i = 0; i < TRIG_BURST; ++i) {
+                        if (i > 0) Sleep(TRIG_GAP);
+                        sendLeftClick();
+                    }
+                    trigCycleEnd = GetTickCount64() + TRIG_CYCLE;
                     trigArmed = false;
                 }
             } else {
@@ -753,7 +736,7 @@ int main(void) {
                 }
 
                 float adx = g_aimSx + (float)g_noiseX;
-                float ady = g_aimSy + (float)g_noiseY + g_recoil;   // Sheriff recoil dip
+                float ady = g_aimSy + (float)g_noiseY + g_recoil;
 
                 if (adx * adx + ady * ady > AIM_DEADZONE * AIM_DEADZONE)
                     aimMove(adx, ady, (float)dt, ramp);
@@ -766,8 +749,8 @@ int main(void) {
             if (now - lastAimDbg >= 500) {
                 lastAimDbg = now;
                 if (aimHas)
-                    printf("[AIM] lock dx=%d dy=%d px=%d sx=%.0f sy=%.0f rec=%.0f\n",
-                           aimLast.dx, aimLast.dy, aimLast.pixels, g_aimSx, g_aimSy, g_recoil);
+                    printf("[AIM] lock dx=%d dy=%d px=%d rec=%.0f\n",
+                           aimLast.dx, aimLast.dy, aimLast.pixels, g_recoil);
                 else
                     printf("[AIM] ON - no target in FOV %dpx\n", AIM_FOV);
             }
