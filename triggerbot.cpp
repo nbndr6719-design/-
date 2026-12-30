@@ -1,28 +1,11 @@
 // ============================================================================
-//  Valorant TriggerBot + STRONG Head Aimbot - external, pixel based
+//  Valorant TriggerBot + Neck Aimbot (calm glide) + SHERIFF Recoil
 //  File name: triggerbot.cpp
 //  Keys:
-//    F7  = Aimbot ON / OFF   (strong head lock, smooth, no auto-fire)
+//    F7  = Aimbot ON / OFF   (neck lock, smooth, dips below aim on each shot)
 //    F8  = Triggerbot ON / OFF
 //    F9  = Sample colors at crosshair (calibration)
 //    F10 = Quit
-//
-//  - Reads screen pixels around the crosshair (screen center) via GDI BitBlt.
-//  - Triggerbot: exact same pixel reading as the original file.
-//  - Aimbot: BFS body cluster -> nearest enemy (sticky) -> head band ->
-//    fast smooth pull through Interception relative mouse moves.
-//  - Nothing is injected into the game and the game's memory is never read.
-//
-//  Build (64-bit):
-//    MSVC  : cl /O2 /EHsc triggerbot.cpp
-//    MinGW : g++ -O2 -static triggerbot.cpp -o triggerbot.exe -luser32 -lgdi32 -lwinmm
-//
-//  Requires:
-//    - Interception driver installed
-//      "...\Interception\command line installer\install-interception.exe" /install
-//    - interception.dll (x64) next to triggerbot.exe
-//    - Run triggerbot.exe as administrator
-//    - Valorant display mode: Windowed Fullscreen
 // ============================================================================
 
 #define WIN32_LEAN_AND_MEAN
@@ -45,48 +28,70 @@
 #endif
 
 // --------------------------------- CONFIG -----------------------------------
-// Enemy highlight color (Valorant setting "Enemy Highlight Color"):
-//   1 = Purple  -> RGB 250,100,250
-//   2 = Yellow  -> RGB 255,255,0
 #define ENEMY_COLOR      1
-
 #define COLOR_TOLERANCE  65    // max difference per channel (0-255)
 
 // ---- Triggerbot (same pixel reading as your original file) ----
-#define SCAN_RADIUS      5     // 11x11 box around the crosshair
-#define MIN_PIXELS       2     // matching pixels needed to press the trigger
-#define REACTION_MIN     15    // random reaction delay before a shot (ms)
+#define SCAN_RADIUS      8     // 17x17 box around the crosshair
+#define MIN_PIXELS       2
+#define REACTION_MIN     15
 #define REACTION_MAX     30
-#define SHOT_HOLD        30    // how long the left button stays down
-#define SHOT_COOLDOWN    65    // pause between two shots
+#define SHOT_HOLD        30
+#define SHOT_COOLDOWN    250   // SHERIFF fire interval (ms) = 4 shots/sec
 
-// ---- Aimbot (strong head lock, self-correcting every frame) ----
-#define AIM_FOV          200   // scan square around crosshair: 401x401 px
-#define AIM_MIN_PIX      6     // min pixels in a body to be a target
-#define AIM_HEAD_PCT     22    // top 22% of the body = head band
-#define AIM_HEAD_INSET   30    // drop (% of band) toward head centre
-#define AIM_SMOOTH_NEAR  0.55f // pull strength, target close
-#define AIM_SMOOTH_FAR   0.85f // pull strength, target far
-#define AIM_FAR_DIST     70    // px from crosshair = far
-#define AIM_MAX_STEP     60    // max pixels moved per frame
-#define AIM_SNAP_DIST    14    // within this distance: full snap
-#define AIM_DEADZONE     2     // stop this close to the head point
-#define AIM_JITTER       1     // random +-1 px (human feel)
-#define AIM_REACT_MIN    7     // reaction before first pull (ms)
+// ---- Aimbot (true neck + calm glide) ----
+#define AIM_FOV          200   // 401x401 scan around crosshair
+#define AIM_MIN_PIX      6
+#define AIM_BRIDGE       3
+#define AIM_STICK_RADIUS 70
+#define AIM_LOST_MS      150
+
+// Neck finder: narrowest silhouette row under the head
+#define AIM_NECK_ZONE_TOP  12
+#define AIM_NECK_ZONE_BOT  33
+#define AIM_NECK_NUDGE     1
+
+// Fallback for tiny bodies
+#define AIM_HEAD_PCT     30
+#define AIM_HEAD_INSET   50
+
+// Target smoothing (kills frame-to-frame shake)
+#define AIM_TGT_ALPHA    0.28f
+
+// Human glide (no hard snap)
+#define AIM_SMOOTH_NEAR  0.28f
+#define AIM_SMOOTH_FAR   0.50f
+#define AIM_SPEED_NEAR   750.0f
+#define AIM_SPEED_FAR    1700.0f
+#define AIM_SPEED_FINE   320.0f
+#define AIM_FINE_DIST    10
+#define AIM_FAR_DIST     70
+#define AIM_MAX_STEP     24
+#define AIM_RAMP_MS      150
+#define AIM_DEADZONE     2.0f
+
+// Slow hand noise (every 220-380 ms only)
+#define AIM_NOISE_MIN_MS 220
+#define AIM_NOISE_MAX_MS 380
+#define AIM_NOISE_PX     1
+
+#define AIM_REACT_MIN    7
 #define AIM_REACT_MAX    18
-#define AIM_LOST_MS      120   // keep lock while detection blinks (ms)
-#define AIM_BRIDGE       2     // bridge gaps in the highlight outline (px)
-#define AIM_STICK_RADIUS 45    // stay on the same enemy while it is this close
 
-// Crosshair pixel offset from the exact screen center (normally 0,0)
+// ---- Recoil tuned for SHERIFF (semi-auto, heavy vertical kick) ----
+#define RECOIL_STEP      10    // px kept below the neck per shot
+#define RECOIL_MAX       40    // max accumulated dip
+#define RECOIL_KICK      8     // instant downward kick on each shot
+#define RECOIL_HOLD      130   // ms to keep the dip after the last shot
+#define RECOIL_DECAY     0.10f // px per ms -> back on neck before next shot
+
 #define OFFSET_X         0
 #define OFFSET_Y         0
 
-// Hotkeys
-#define KEY_AIM_TOGGLE   VK_F7   // aimbot ON / OFF
-#define KEY_TOGGLE       VK_F8   // triggerbot ON / OFF
-#define KEY_SAMPLE       VK_F9   // print bright colors around the crosshair
-#define KEY_QUIT         VK_F10  // exit
+#define KEY_AIM_TOGGLE   VK_F7
+#define KEY_TOGGLE       VK_F8
+#define KEY_SAMPLE       VK_F9
+#define KEY_QUIT         VK_F10
 // ----------------------------------------------------------------------------
 
 #if ENEMY_COLOR == 1
@@ -100,7 +105,6 @@ static const int TARGET_R = 255, TARGET_G = 255, TARGET_B = 0;
 static const int AIM_SCAN_SIZE = AIM_FOV * 2 + 1;   // 401
 
 // -------------------- Interception API (loaded at runtime) ------------------
-// Same layout/values as oblitum/Interception library/interception.h
 #define INTERCEPTION_MAX_KEYBOARD 10
 #define INTERCEPTION_MAX_MOUSE    10
 #define INTERCEPTION_MOUSE(i)     (INTERCEPTION_MAX_KEYBOARD + (i) + 1)
@@ -176,9 +180,19 @@ static int                 g_shots    = 0;
 static HWND                g_fgHwnd   = nullptr;
 static bool                g_fgIsVal  = false;
 
-// BFS buffers for the aimbot body cluster
+static float               g_recoil      = 0.0f;  // downward aim pull (px)
+static ULONGLONG           g_lastShotAt  = 0;
+
+static float               g_aimSx    = 0.0f, g_aimSy = 0.0f;
+static bool                g_aimSInit = false;
+static float               g_accX     = 0.0f, g_accY  = 0.0f;
+static int                 g_noiseX   = 0,   g_noiseY = 0;
+
 static unsigned char g_seen[AIM_SCAN_SIZE * AIM_SCAN_SIZE];
 static int           g_queue[AIM_SCAN_SIZE * AIM_SCAN_SIZE];
+static int           g_rowMin[AIM_SCAN_SIZE];
+static int           g_rowMax[AIM_SCAN_SIZE];
+static int           g_rowCnt[AIM_SCAN_SIZE];
 
 static uint32_t nextRand(void) {
     g_rng ^= g_rng << 13;
@@ -202,7 +216,6 @@ static void crosshairCenter(int& cx, int& cy) {
     cy = GetSystemMetrics(SM_CYSCREEN) / 2 + OFFSET_Y;
 }
 
-// Target pixel inside the grabbed frame (ox,oy = offset from the crosshair)
 static inline bool bufTarget(int ox, int oy) {
     if (ox < -AIM_FOV || ox > AIM_FOV || oy < -AIM_FOV || oy > AIM_FOV) return false;
     const unsigned char* p = (const unsigned char*)g_bits
@@ -210,7 +223,6 @@ static inline bool bufTarget(int ox, int oy) {
     return isTargetPixel(p[2], p[1], p[0]);
 }
 
-// One BitBlt per frame feeds BOTH the trigger and the aimbot
 static bool grabScreen(int cx, int cy) {
     if (!BitBlt(g_memDC, 0, 0, AIM_SCAN_SIZE, AIM_SCAN_SIZE, g_screenDC,
                 cx - AIM_FOV, cy - AIM_FOV, SRCCOPY))
@@ -219,7 +231,6 @@ static bool grabScreen(int cx, int cy) {
     return true;
 }
 
-// Trigger count: the exact 11x11 reading of the original file, from the frame
 static int countTargetPixels(void) {
     int hits = 0;
     for (int oy = -SCAN_RADIUS; oy <= SCAN_RADIUS; ++oy)
@@ -228,25 +239,12 @@ static int countTargetPixels(void) {
     return hits;
 }
 
-static void sendLeftClick(void) {
-    InterceptionMouseStroke s;
-    memset(&s, 0, sizeof(s));
-    s.state = INTERCEPTION_MOUSE_LEFT_BUTTON_DOWN;
-    ic_send(g_ctx, g_mouse, reinterpret_cast<const InterceptionStroke*>(&s), 1);
-    Sleep(SHOT_HOLD);
-    memset(&s, 0, sizeof(s));
-    s.state = INTERCEPTION_MOUSE_LEFT_BUTTON_UP;
-    ic_send(g_ctx, g_mouse, reinterpret_cast<const InterceptionStroke*>(&s), 1);
-    ++g_shots;
-}
-
-// Relative mouse move through the SAME Interception device as the clicks
 static void sendMouseMove(int dx, int dy) {
     if (!dx && !dy) return;
     InterceptionMouseStroke s;
     memset(&s, 0, sizeof(s));
-    s.state = 0;      // no buttons
-    s.flags = 0;      // MOUSE_MOVE_RELATIVE
+    s.state = 0;
+    s.flags = 0;
     s.x = dx;
     s.y = dy;
     if (ic_send(g_ctx, g_mouse, reinterpret_cast<const InterceptionStroke*>(&s), 1) <= 0) {
@@ -260,13 +258,29 @@ static void sendMouseMove(int dx, int dy) {
     }
 }
 
-// ===================== Aimbot (strong head lock) ============================
+static void sendLeftClick(void) {
+    InterceptionMouseStroke s;
+    memset(&s, 0, sizeof(s));
+    s.state = INTERCEPTION_MOUSE_LEFT_BUTTON_DOWN;
+    ic_send(g_ctx, g_mouse, reinterpret_cast<const InterceptionStroke*>(&s), 1);
+    Sleep(SHOT_HOLD);
+    memset(&s, 0, sizeof(s));
+    s.state = INTERCEPTION_MOUSE_LEFT_BUTTON_UP;
+    ic_send(g_ctx, g_mouse, reinterpret_cast<const InterceptionStroke*>(&s), 1);
+    ++g_shots;
+
+    // Sheriff recoil: kick فوري + إزاحة تبقى تحت الرقبة
+    g_recoil += (float)RECOIL_STEP;
+    if (g_recoil > (float)RECOIL_MAX) g_recoil = (float)RECOIL_MAX;
+    g_lastShotAt = GetTickCount64();
+
+    sendMouseMove(0, RECOIL_KICK);
+    g_aimSy -= (float)RECOIL_KICK;
+}
+
+// ===================== Aimbot (neck + calm glide) ===========================
 struct AimPoint { int dx, dy, pixels; };
 
-// 1) seed: if we already had a lock, stay on the SAME enemy (search around
-//    the old point); otherwise take the nearest target pixel to the crosshair
-// 2) BFS the connected body component (AIM_BRIDGE bridges outline gaps)
-// 3) the top AIM_HEAD_PCT% of the body = head band -> centroid + small inset
 static bool aimFind(AimPoint& out, bool hasLast, int lastDx, int lastDy) {
     const unsigned char* base = (const unsigned char*)g_bits;
     bool haveSeed = false;
@@ -308,7 +322,12 @@ static bool aimFind(AimPoint& out, bool hasLast, int lastDx, int lastDy) {
     }
     if (!haveSeed) return false;
 
-    // BFS the connected body
+    for (int i = 0; i < AIM_SCAN_SIZE; ++i) {
+        g_rowMin[i] =  0x7fffffff;
+        g_rowMax[i] = -0x7fffffff;
+        g_rowCnt[i] = 0;
+    }
+
     memset(g_seen, 0, sizeof(g_seen));
     int qh = 0, qt = 0;
     int start = (seedY + AIM_FOV) * AIM_SCAN_SIZE + (seedX + AIM_FOV);
@@ -322,6 +341,11 @@ static bool aimFind(AimPoint& out, bool hasLast, int lastDx, int lastDy) {
         int px = idx % AIM_SCAN_SIZE - AIM_FOV;
         if (py < minY) minY = py;
         if (py > maxY) maxY = py;
+
+        int rr = py + AIM_FOV;
+        if (px < g_rowMin[rr]) g_rowMin[rr] = px;
+        if (px > g_rowMax[rr]) g_rowMax[rr] = px;
+        ++g_rowCnt[rr];
 
         for (int dy = -AIM_BRIDGE; dy <= AIM_BRIDGE; ++dy) {
             int ny = py + dy;
@@ -342,77 +366,103 @@ static bool aimFind(AimPoint& out, bool hasLast, int lastDx, int lastDy) {
 
     if (qt < AIM_MIN_PIX) return false;
 
-    // head band = top AIM_HEAD_PCT% of the body
     int height = maxY - minY + 1;
-    int band = (height * AIM_HEAD_PCT) / 100;
-    if (band < 3) band = 3;
-    int topLimit = minY + band - 1;
-    if (topLimit > maxY) topLimit = maxY;
+    int tx = 0, ty = 0;
+    bool gotNeck = false;
 
-    long hx = 0, hy = 0;
-    int hn = 0;
-    for (int i = 0; i < qt; ++i) {
-        int idx = g_queue[i];
-        int py = idx / AIM_SCAN_SIZE - AIM_FOV;
-        if (py > topLimit) continue;
-        hx += (idx % AIM_SCAN_SIZE) - AIM_FOV;
-        hy += py;
-        ++hn;
+    // ---- true neck: narrowest row under the head ----
+    if (height >= 26) {
+        int z0 = minY + (height * AIM_NECK_ZONE_TOP) / 100;
+        int z1 = minY + (height * AIM_NECK_ZONE_BOT) / 100;
+        if (z1 > maxY) z1 = maxY;
+        int bestW = 0x7fffffff, bestRow = -1;
+        for (int y = z0; y <= z1; ++y) {
+            int rr = y + AIM_FOV;
+            if (rr < 0 || rr >= AIM_SCAN_SIZE) continue;
+            if (g_rowCnt[rr] < 2) continue;
+            int w = g_rowMax[rr] - g_rowMin[rr];
+            if (w < bestW) { bestW = w; bestRow = rr; }
+        }
+        if (bestRow >= 0) {
+            tx = (g_rowMin[bestRow] + g_rowMax[bestRow]) / 2;
+            ty = (bestRow - AIM_FOV) + AIM_NECK_NUDGE;
+            gotNeck = true;
+        }
     }
 
-    if (hn < AIM_MIN_PIX) {
-        // head band too thin -> fall back to the body centre
-        hx = hy = 0; hn = 0;
+    // ---- fallback: top band centroid + inset ----
+    if (!gotNeck) {
+        int band = (height * AIM_HEAD_PCT) / 100;
+        if (band < 3) band = 3;
+        int topLimit = minY + band - 1;
+        if (topLimit > maxY) topLimit = maxY;
+        long hx = 0, hy = 0;
+        int hn = 0;
         for (int i = 0; i < qt; ++i) {
             int idx = g_queue[i];
+            int py = idx / AIM_SCAN_SIZE - AIM_FOV;
+            if (py > topLimit) continue;
             hx += (idx % AIM_SCAN_SIZE) - AIM_FOV;
-            hy += idx / AIM_SCAN_SIZE - AIM_FOV;
+            hy += py;
             ++hn;
         }
-    } else {
-        int inset = (band * AIM_HEAD_INSET) / 100;
-        hy += (long)hn * inset;
+        if (hn < AIM_MIN_PIX) {
+            hx = hy = 0; hn = 0;
+            for (int i = 0; i < qt; ++i) {
+                int idx = g_queue[i];
+                hx += (idx % AIM_SCAN_SIZE) - AIM_FOV;
+                hy += idx / AIM_SCAN_SIZE - AIM_FOV;
+                ++hn;
+            }
+        } else {
+            int inset = (band * AIM_HEAD_INSET) / 100;
+            hy += (long)hn * inset;
+        }
+        tx = (int)(hx / hn);
+        ty = (int)(hy / hn);
     }
 
-    out.dx = (int)(hx / hn);
-    out.dy = (int)(hy / hn);
+    out.dx = tx;
+    out.dy = ty;
     out.pixels = qt;
     return true;
 }
 
-// Smooth pull toward the head point.
-// Self-correcting: the frame is re-read every loop, so mouse sensitivity
-// does not matter — the error shrinks frame by frame.
-static void aimMove(int dx, int dy) {
-    int dist2 = dx * dx + dy * dy;
-    if (dist2 == 0) return;
+static void aimMove(float dx, float dy, float dtMs, float ramp) {
+    float dist = (float)std::sqrt((double)(dx * dx + dy * dy));
+    if (dist <= 0.001f) return;
 
-    float dist = (float)std::sqrt((double)dist2);
-    float fx, fy;
+    float strength = AIM_SMOOTH_NEAR + (AIM_SMOOTH_FAR - AIM_SMOOTH_NEAR) * ramp;
+    float speed    = AIM_SPEED_NEAR  + (AIM_SPEED_FAR  - AIM_SPEED_NEAR)  * ramp;
 
-    if (dist <= (float)AIM_SNAP_DIST) {
-        fx = (float)dx;
-        fy = (float)dy;
-    } else {
-        float f = (dist > (float)AIM_FAR_DIST) ? AIM_SMOOTH_FAR : AIM_SMOOTH_NEAR;
-        fx = (float)dx * f;
-        fy = (float)dy * f;
+    if (dist > (float)AIM_FAR_DIST) {
+        strength = AIM_SMOOTH_FAR;
+        speed = AIM_SPEED_FAR;
+    }
+    if (dist <= (float)AIM_FINE_DIST) {
+        speed = AIM_SPEED_FINE;
     }
 
+    float fx = dx * strength;
+    float fy = dy * strength;
     float mag = (float)std::sqrt((double)(fx * fx + fy * fy));
-    if (mag > (float)AIM_MAX_STEP) {
-        fx *= (float)AIM_MAX_STEP / mag;
-        fy *= (float)AIM_MAX_STEP / mag;
+
+    float maxStep = speed * (dtMs * 0.001f);
+    if (maxStep < 1.0f) maxStep = 1.0f;
+    if (maxStep > (float)AIM_MAX_STEP) maxStep = (float)AIM_MAX_STEP;
+    if (mag > maxStep) {
+        fx *= maxStep / mag;
+        fy *= maxStep / mag;
     }
 
-    int mx = (int)fx;
-    int my = (int)fy;
-    if (mx == 0 && fx != 0.0f) mx = (fx > 0.0f) ? 1 : -1;
-    if (my == 0 && fy != 0.0f) my = (fy > 0.0f) ? 1 : -1;
+    g_accX += fx;
+    g_accY += fy;
+    int mx = (int)g_accX;
+    int my = (int)g_accY;
+    g_accX -= (float)mx;
+    g_accY -= (float)my;
 
-    mx += randRange(-AIM_JITTER, AIM_JITTER);
-    my += randRange(-AIM_JITTER, AIM_JITTER);
-
+    if (mx == 0 && my == 0) return;
     sendMouseMove(mx, my);
 }
 
@@ -461,7 +511,6 @@ static bool keyTapped(int vk) {
     return tapped;
 }
 
-// Print the most frequent vivid colors around the crosshair (calibration).
 static void sampleColors(void) {
     int cx, cy;
     crosshairCenter(cx, cy);
@@ -481,7 +530,7 @@ static void sampleColors(void) {
             int r = GetRValue(c), g = GetGValue(c), b = GetBValue(c);
             int mx = r > g ? (r > b ? r : b) : (g > b ? g : b);
             int mn = r < g ? (r < b ? r : b) : (g < b ? g : b);
-            if (mx < 110 || (mx - mn) < 70) continue;   // skip dark / grey pixels
+            if (mx < 110 || (mx - mn) < 70) continue;
             int k = ((r >> 5) << 6) | ((g >> 5) << 3) | (b >> 5);
             ++cnt[k]; sr[k] += r; sg[k] += g; sb[k] += b;
         }
@@ -509,7 +558,7 @@ int main(void) {
     if (g_rng == 0) g_rng = 0x1234567u;
 
     printf("=====================================================\n");
-    printf("  Valorant TriggerBot + STRONG Head Aimbot (external)\n");
+    printf("  Valorant TriggerBot + Neck Aimbot (calm) + SHERIFF Recoil\n");
     printf("=====================================================\n");
 
     if (!loadInterception()) { timeEndPeriod(1); return 1; }
@@ -517,9 +566,7 @@ int main(void) {
     g_ctx = ic_create_context();
     if (!g_ctx) {
         printf("ERROR: interception_create_context() failed.\n");
-        printf("  1) In an ADMIN terminal run:\n");
-        printf("     \"...\\Interception\\command line installer\\install-interception.exe\" /install\n");
-        printf("     then reboot Windows.\n");
+        printf("  1) Install driver as admin then reboot.\n");
         printf("  2) Start triggerbot.exe as administrator.\n");
         timeEndPeriod(1);
         return 1;
@@ -540,14 +587,13 @@ int main(void) {
         return 1;
     }
 
-    // GDI resources for grabbing the frame around the crosshair.
     g_screenDC = GetDC(nullptr);
     g_memDC = CreateCompatibleDC(g_screenDC);
     BITMAPINFO bmi;
     memset(&bmi, 0, sizeof(bmi));
     bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
     bmi.bmiHeader.biWidth = AIM_SCAN_SIZE;
-    bmi.bmiHeader.biHeight = -AIM_SCAN_SIZE;    // top-down
+    bmi.bmiHeader.biHeight = -AIM_SCAN_SIZE;
     bmi.bmiHeader.biPlanes = 1;
     bmi.bmiHeader.biBitCount = 32;
     bmi.bmiHeader.biCompression = BI_RGB;
@@ -563,20 +609,19 @@ int main(void) {
     crosshairCenter(cx, cy);
     printf("Screen       : %d x %d  (crosshair pixel %d,%d)\n",
            GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN), cx, cy);
-    printf("Interception : mouse device %d\n", g_mouse);
-    printf("Color        : RGB(%d,%d,%d) +/- %d (%s)\n", TARGET_R, TARGET_G, TARGET_B,
-           COLOR_TOLERANCE, ENEMY_COLOR == 1 ? "Purple preset" : "Yellow preset");
-    printf("Triggerbot   : F8 | %dx%d | need %d px | reaction %d-%d ms | cooldown %d ms\n",
-           SCAN_RADIUS * 2 + 1, SCAN_RADIUS * 2 + 1, MIN_PIXELS,
-           REACTION_MIN, REACTION_MAX, SHOT_COOLDOWN);
-    printf("Aimbot       : F7 | FOV %dpx | head %d%% | smooth %.2f/%.2f | step %d | snap %d | dead %d | react %d-%d ms\n",
-           AIM_FOV, AIM_HEAD_PCT, AIM_SMOOTH_NEAR, AIM_SMOOTH_FAR, AIM_MAX_STEP,
-           AIM_SNAP_DIST, AIM_DEADZONE, AIM_REACT_MIN, AIM_REACT_MAX);
+    printf("Color        : RGB(%d,%d,%d) +/- %d (Purple)\n",
+           TARGET_R, TARGET_G, TARGET_B, COLOR_TOLERANCE);
+    printf("Triggerbot   : F8 | 17x17 | need %d px | reaction %d-%d ms | cooldown %d ms (Sheriff)\n",
+           MIN_PIXELS, REACTION_MIN, REACTION_MAX, SHOT_COOLDOWN);
+    printf("Aimbot       : F7 | NECK %d-%d%% | bridge %d | smooth %.2f/%.2f | speed %.0f/%.0f | ramp %d ms | noise %d-%d ms\n",
+           AIM_NECK_ZONE_TOP, AIM_NECK_ZONE_BOT, AIM_BRIDGE,
+           AIM_SMOOTH_NEAR, AIM_SMOOTH_FAR, AIM_SPEED_NEAR, AIM_SPEED_FAR,
+           AIM_RAMP_MS, AIM_NOISE_MIN_MS, AIM_NOISE_MAX_MS);
+    printf("Recoil drop  : %d px/shot (+%d kick) | max %d px | hold %d ms | decay %.2f px/ms\n",
+           RECOIL_STEP, RECOIL_KICK, RECOIL_MAX, RECOIL_HOLD, RECOIL_DECAY);
     printf("Sample color : F9 | Quit : F10\n");
-    printf("Status       : OFF\n");
-    printf("NOTE: set Valorant display mode to Windowed Fullscreen and set the\n");
-    printf("      Enemy Highlight Color to Purple.\n\n");
-    SetConsoleTitleA("Valorant Trigger+Aim [Purple] - OFF");
+    printf("Status       : OFF\n\n");
+    SetConsoleTitleA("Valorant Trigger+Aim [Sheriff Recoil] - OFF");
 
     bool trigOn = false;
     bool aimOn  = false;
@@ -587,8 +632,11 @@ int main(void) {
     bool aimHas = false;
     AimPoint aimLast = {0, 0, 0};
     ULONGLONG aimReactAt = 0;
+    ULONGLONG aimLockAt = 0;
     ULONGLONG aimLostAt = 0;
     ULONGLONG lastAimDbg = 0;
+    ULONGLONG noiseAt = 0;
+    ULONGLONG lastFrame = GetTickCount64();
 
     for (;;) {
         if (keyTapped(KEY_QUIT)) break;
@@ -597,16 +645,20 @@ int main(void) {
             trigOn = !trigOn;
             trigArmed = false;
             printf("Trigger: %s\n", trigOn ? "ON" : "OFF");
-            SetConsoleTitleA((trigOn || aimOn) ? "Valorant Trigger+Aim [Purple] - ON"
-                                               : "Valorant Trigger+Aim [Purple] - OFF");
+            SetConsoleTitleA((trigOn || aimOn) ? "Valorant Trigger+Aim [Sheriff Recoil] - ON"
+                                               : "Valorant Trigger+Aim [Sheriff Recoil] - OFF");
         }
 
         if (keyTapped(KEY_AIM_TOGGLE)) {
             aimOn = !aimOn;
             aimHas = false;
+            g_aimSInit = false;
+            g_accX = g_accY = 0.0f;
+            g_noiseX = g_noiseY = 0;
+            noiseAt = 0;
             printf("Aimbot : %s\n", aimOn ? "ON" : "OFF");
-            SetConsoleTitleA((trigOn || aimOn) ? "Valorant Trigger+Aim [Purple] - ON"
-                                               : "Valorant Trigger+Aim [Purple] - OFF");
+            SetConsoleTitleA((trigOn || aimOn) ? "Valorant Trigger+Aim [Sheriff Recoil] - ON"
+                                               : "Valorant Trigger+Aim [Sheriff Recoil] - OFF");
         }
 
         if (keyTapped(KEY_SAMPLE)) sampleColors();
@@ -614,6 +666,8 @@ int main(void) {
         if ((!trigOn && !aimOn) || !isValorantForeground()) {
             trigArmed = false;
             aimHas = false;
+            g_aimSInit = false;
+            lastFrame = GetTickCount64();
             Sleep(1);
             continue;
         }
@@ -623,6 +677,18 @@ int main(void) {
         if (!grabScreen(tx, ty)) { Sleep(1); continue; }
 
         ULONGLONG now = GetTickCount64();
+
+        ULONGLONG dt = now - lastFrame;
+        if (dt > 20) dt = 20;
+        if (dt == 0) dt = 1;
+        lastFrame = now;
+
+        // recoil recovery when not shooting (Sheriff: back on neck by ~230ms)
+        if (g_recoil > 0.0f && (now - g_lastShotAt) > RECOIL_HOLD) {
+            g_recoil -= RECOIL_DECAY * (float)dt;
+            if (g_recoil < 0.0f) g_recoil = 0.0f;
+        }
+
         bool userFiring = (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
 
         // ---------- Triggerbot (F8) ----------
@@ -634,7 +700,7 @@ int main(void) {
                     trigReadyAt = now + (ULONGLONG)randRange(REACTION_MIN, REACTION_MAX);
                 }
                 if (now >= trigReadyAt) {
-                    sendLeftClick();
+                    sendLeftClick();     // Sheriff: kick 8 + dip 10 تحت الرقبة
                     nextShotAt = GetTickCount64() + SHOT_COOLDOWN;
                     trigArmed = false;
                 }
@@ -649,31 +715,65 @@ int main(void) {
             bool found = aimFind(p, aimHas, aimLast.dx, aimLast.dy);
 
             if (found) {
-                if (!aimHas)
+                if (!aimHas) {
                     aimReactAt = now + (ULONGLONG)randRange(AIM_REACT_MIN, AIM_REACT_MAX);
+                    aimLockAt  = aimReactAt;
+                    g_aimSInit = false;
+                    g_accX = g_accY = 0.0f;
+                }
                 aimLast = p;
                 aimHas = true;
                 aimLostAt = now;
+
+                if (!g_aimSInit) {
+                    g_aimSx = (float)p.dx;
+                    g_aimSy = (float)p.dy;
+                    g_aimSInit = true;
+                } else {
+                    g_aimSx += ((float)p.dx - g_aimSx) * AIM_TGT_ALPHA;
+                    g_aimSy += ((float)p.dy - g_aimSy) * AIM_TGT_ALPHA;
+                }
             } else if (aimHas && (now - aimLostAt) > AIM_LOST_MS) {
                 aimHas = false;
+                g_aimSInit = false;
+                g_accX = g_accY = 0.0f;
             }
 
-            if (aimHas && now >= aimReactAt) {
-                int adx = aimLast.dx;
-                int ady = aimLast.dy;
+            if (now >= noiseAt) {
+                g_noiseX = randRange(-AIM_NOISE_PX, AIM_NOISE_PX);
+                g_noiseY = randRange(-AIM_NOISE_PX, AIM_NOISE_PX);
+                noiseAt = now + (ULONGLONG)randRange(AIM_NOISE_MIN_MS, AIM_NOISE_MAX_MS);
+            }
+
+            if (aimHas && now >= aimReactAt && g_aimSInit) {
+                float ramp = 0.0f;
+                if (now > aimLockAt) {
+                    ramp = (float)(now - aimLockAt) / (float)AIM_RAMP_MS;
+                    if (ramp > 1.0f) ramp = 1.0f;
+                }
+
+                float adx = g_aimSx + (float)g_noiseX;
+                float ady = g_aimSy + (float)g_noiseY + g_recoil;   // Sheriff recoil dip
+
                 if (adx * adx + ady * ady > AIM_DEADZONE * AIM_DEADZONE)
-                    aimMove(adx, ady);
+                    aimMove(adx, ady, (float)dt, ramp);
+                else {
+                    g_accX *= 0.75f;
+                    g_accY *= 0.75f;
+                }
             }
 
             if (now - lastAimDbg >= 500) {
                 lastAimDbg = now;
                 if (aimHas)
-                    printf("[AIM] lock dx=%d dy=%d px=%d\n", aimLast.dx, aimLast.dy, aimLast.pixels);
+                    printf("[AIM] lock dx=%d dy=%d px=%d sx=%.0f sy=%.0f rec=%.0f\n",
+                           aimLast.dx, aimLast.dy, aimLast.pixels, g_aimSx, g_aimSy, g_recoil);
                 else
                     printf("[AIM] ON - no target in FOV %dpx\n", AIM_FOV);
             }
         } else {
             aimHas = false;
+            g_aimSInit = false;
         }
 
         Sleep(1);
