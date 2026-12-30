@@ -1,11 +1,28 @@
 // ============================================================================
-//  Valorant External - Triggerbot F8 + Auto F3 + STRONG Head Aimbot F9 (PURPLE)
+//  Valorant TriggerBot + STRONG Head Aimbot - external, pixel based
 //  File name: triggerbot.cpp
-//  Keys: F8 = Triggerbot (2 shots / 1000 ms)
-//        F3 = Auto trigger (every 500 ms)
-//        F9 = Aimbot (strong head lock, no auto-fire)
-//        F10 = Quit
-//  Reaction + click hold delays: 7-18 ms
+//  Keys:
+//    F7  = Aimbot ON / OFF   (strong head lock, smooth, no auto-fire)
+//    F8  = Triggerbot ON / OFF
+//    F9  = Sample colors at crosshair (calibration)
+//    F10 = Quit
+//
+//  - Reads screen pixels around the crosshair (screen center) via GDI BitBlt.
+//  - Triggerbot: exact same pixel reading as the original file.
+//  - Aimbot: BFS body cluster -> nearest enemy (sticky) -> head band ->
+//    fast smooth pull through Interception relative mouse moves.
+//  - Nothing is injected into the game and the game's memory is never read.
+//
+//  Build (64-bit):
+//    MSVC  : cl /O2 /EHsc triggerbot.cpp
+//    MinGW : g++ -O2 -static triggerbot.cpp -o triggerbot.exe -luser32 -lgdi32 -lwinmm
+//
+//  Requires:
+//    - Interception driver installed
+//      "...\Interception\command line installer\install-interception.exe" /install
+//    - interception.dll (x64) next to triggerbot.exe
+//    - Run triggerbot.exe as administrator
+//    - Valorant display mode: Windowed Fullscreen
 // ============================================================================
 
 #define WIN32_LEAN_AND_MEAN
@@ -27,54 +44,63 @@
 #pragma comment(lib, "winmm.lib")
 #endif
 
-// -------------------- CONFIG --------------------
-// Enemy Highlight Color = PURPLE  RGB(250,100,250)
-#define PIX_TOL         70
-#define FOV             150      // نطاق الفحص حول الكروسهير
+// --------------------------------- CONFIG -----------------------------------
+// Enemy highlight color (Valorant setting "Enemy Highlight Color"):
+//   1 = Purple  -> RGB 250,100,250
+//   2 = Yellow  -> RGB 255,255,0
+#define ENEMY_COLOR      1
 
-// Triggerbot
-#define TRIG_RADIUS     8        // 17x17 حول الكروسهير
-#define TRIG_MIN        2        // أقل بكسلات بنفسجية
+#define COLOR_TOLERANCE  65    // max difference per channel (0-255)
 
-// كل الاستجابات وضغطة الكلك 7-18 ms
-#define DELAY_MIN       7
-#define DELAY_MAX       18
+// ---- Triggerbot (same pixel reading as your original file) ----
+#define SCAN_RADIUS      5     // 11x11 box around the crosshair
+#define MIN_PIXELS       2     // matching pixels needed to press the trigger
+#define REACTION_MIN     15    // random reaction delay before a shot (ms)
+#define REACTION_MAX     30
+#define SHOT_HOLD        30    // how long the left button stays down
+#define SHOT_COOLDOWN    65    // pause between two shots
 
-#define TRIG_SHOTS      2        // طلقتين لكل دورة
-#define TRIG_GAP        120      // فاصل بين الطلقتين (ms)
-#define TRIG_CYCLE      1000     // دورة جديدة كل ثانية
+// ---- Aimbot (strong head lock, self-correcting every frame) ----
+#define AIM_FOV          200   // scan square around crosshair: 401x401 px
+#define AIM_MIN_PIX      6     // min pixels in a body to be a target
+#define AIM_HEAD_PCT     22    // top 22% of the body = head band
+#define AIM_HEAD_INSET   30    // drop (% of band) toward head centre
+#define AIM_SMOOTH_NEAR  0.55f // pull strength, target close
+#define AIM_SMOOTH_FAR   0.85f // pull strength, target far
+#define AIM_FAR_DIST     70    // px from crosshair = far
+#define AIM_MAX_STEP     60    // max pixels moved per frame
+#define AIM_SNAP_DIST    14    // within this distance: full snap
+#define AIM_DEADZONE     2     // stop this close to the head point
+#define AIM_JITTER       1     // random +-1 px (human feel)
+#define AIM_REACT_MIN    7     // reaction before first pull (ms)
+#define AIM_REACT_MAX    18
+#define AIM_LOST_MS      120   // keep lock while detection blinks (ms)
+#define AIM_BRIDGE       2     // bridge gaps in the highlight outline (px)
+#define AIM_STICK_RADIUS 45    // stay on the same enemy while it is this close
 
-#define AUTO_INTERVAL   500      // F3 يطلق كل 500 ms
+// Crosshair pixel offset from the exact screen center (normally 0,0)
+#define OFFSET_X         0
+#define OFFSET_Y         0
 
-// Aimbot (F9) - STRONG HEAD LOCK
-#define AIM_MIN_PIX     5        // أقل بكسلات لاعتبار الهدف موجود
-#define AIM_HEAD        20       // أعلى 20% من الجسم = الراس
-#define AIM_HEAD_DROP   0        // نزول بسيط داخل الراس (بكسل)
-#define AIM_SMOOTH      0.60f    // قريب: سحب قوي
-#define AIM_SMOOTH_FAR  0.90f    // بعيد: سحب أقوى بكثير
-#define AIM_FAR_DIST    40       // مسافة "بعيد" (بكسل)
-#define AIM_MAX_STEP    45       // أقصى حركة للفريم (كان 20)
-#define AIM_SNAP_DIST   18       // قريب مرة: يقفل للراس مباشرة
-#define AIM_DEADZONE    2        // يقف لما يوصل على الراس
-#define AIM_JITTER      1        // اهتزاز يد ±1 بكسل
-#define AIM_REACT_MIN   DELAY_MIN // استجابة 7-18ms
-#define AIM_REACT_MAX   DELAY_MAX
-#define AIM_BRIDGE      2        // جسر الفجوات في حدود الجسم (بكسل)
-#define AIM_LOST_MS     120      // يتحمل انقطاع الكشف 120ms قبل فك القفل
+// Hotkeys
+#define KEY_AIM_TOGGLE   VK_F7   // aimbot ON / OFF
+#define KEY_TOGGLE       VK_F8   // triggerbot ON / OFF
+#define KEY_SAMPLE       VK_F9   // print bright colors around the crosshair
+#define KEY_QUIT         VK_F10  // exit
+// ----------------------------------------------------------------------------
 
-#define KEY_TRIG_TOGGLE VK_F8
-#define KEY_AUTO_TOGGLE VK_F3
-#define KEY_AIM_TOGGLE  VK_F9
-#define KEY_QUIT        VK_F10
-// ------------------------------------------------
+#if ENEMY_COLOR == 1
+static const int TARGET_R = 250, TARGET_G = 100, TARGET_B = 250;
+#elif ENEMY_COLOR == 2
+static const int TARGET_R = 255, TARGET_G = 255, TARGET_B = 0;
+#else
+#error "ENEMY_COLOR must be 1 (Purple) or 2 (Yellow)"
+#endif
 
-static const int SCAN_SIZE = FOV * 2 + 1;   // 301
+static const int AIM_SCAN_SIZE = AIM_FOV * 2 + 1;   // 401
 
-// BFS buffers لتتبع جسم الهدف
-static unsigned char g_seen[SCAN_SIZE * SCAN_SIZE];
-static int           g_queue[SCAN_SIZE * SCAN_SIZE];
-
-// -------------------- Interception API --------------------
+// -------------------- Interception API (loaded at runtime) ------------------
+// Same layout/values as oblitum/Interception library/interception.h
 #define INTERCEPTION_MAX_KEYBOARD 10
 #define INTERCEPTION_MAX_MOUSE    10
 #define INTERCEPTION_MOUSE(i)     (INTERCEPTION_MAX_KEYBOARD + (i) + 1)
@@ -123,6 +149,7 @@ static bool loadInterception(void) {
     }
     if (!dll) {
         printf("ERROR: cannot load interception.dll (x64).\n");
+        printf("       Copy interception.dll from Interception\\library\\x64\\ next to triggerbot.exe\n");
         return false;
     }
     ic_create_context  = reinterpret_cast<PFN_create_context>(GetProcAddress(dll, "interception_create_context"));
@@ -130,13 +157,13 @@ static bool loadInterception(void) {
     ic_send            = reinterpret_cast<PFN_send>(GetProcAddress(dll, "interception_send"));
     ic_get_hardware_id = reinterpret_cast<PFN_get_hardware_id>(GetProcAddress(dll, "interception_get_hardware_id"));
     if (!ic_create_context || !ic_destroy_context || !ic_send || !ic_get_hardware_id) {
-        printf("ERROR: interception.dll missing expected functions (use x64 build).\n");
+        printf("ERROR: interception.dll is missing expected functions (use the x64 build).\n");
         return false;
     }
     return true;
 }
 
-// -------------------- Globals --------------------
+// ------------------------------- Globals ------------------------------------
 static InterceptionContext g_ctx      = nullptr;
 static InterceptionDevice  g_mouse    = 0;
 static HDC                 g_screenDC = nullptr;
@@ -145,8 +172,13 @@ static HBITMAP             g_dib      = nullptr;
 static HGDIOBJ             g_oldBmp   = nullptr;
 static void*               g_bits     = nullptr;
 static uint32_t            g_rng      = 0x1234567u;
+static int                 g_shots    = 0;
 static HWND                g_fgHwnd   = nullptr;
 static bool                g_fgIsVal  = false;
+
+// BFS buffers for the aimbot body cluster
+static unsigned char g_seen[AIM_SCAN_SIZE * AIM_SCAN_SIZE];
+static int           g_queue[AIM_SCAN_SIZE * AIM_SCAN_SIZE];
 
 static uint32_t nextRand(void) {
     g_rng ^= g_rng << 13;
@@ -159,102 +191,149 @@ static int randRange(int lo, int hi) {
     return lo + (int)(nextRand() % (uint32_t)(hi - lo + 1));
 }
 
+static inline bool isTargetPixel(int r, int g, int b) {
+    return abs(r - TARGET_R) <= COLOR_TOLERANCE &&
+           abs(g - TARGET_G) <= COLOR_TOLERANCE &&
+           abs(b - TARGET_B) <= COLOR_TOLERANCE;
+}
+
 static void crosshairCenter(int& cx, int& cy) {
-    cx = GetSystemMetrics(SM_CXSCREEN) / 2;
-    cy = GetSystemMetrics(SM_CYSCREEN) / 2;
+    cx = GetSystemMetrics(SM_CXSCREEN) / 2 + OFFSET_X;
+    cy = GetSystemMetrics(SM_CYSCREEN) / 2 + OFFSET_Y;
 }
 
-// قراءة بكسل من البفر (ox,oy إزاحة عن وسط الكروسهير)
+// Target pixel inside the grabbed frame (ox,oy = offset from the crosshair)
 static inline bool bufTarget(int ox, int oy) {
-    if (ox < -FOV || ox > FOV || oy < -FOV || oy > FOV) return false;
+    if (ox < -AIM_FOV || ox > AIM_FOV || oy < -AIM_FOV || oy > AIM_FOV) return false;
     const unsigned char* p = (const unsigned char*)g_bits
-        + ((oy + FOV) * SCAN_SIZE + (ox + FOV)) * 4;
-    int r = p[2], g = p[1], b = p[0];
-    return std::abs(r - 250) <= PIX_TOL &&
-           std::abs(g - 100) <= PIX_TOL &&
-           std::abs(b - 250) <= PIX_TOL;
+        + ((oy + AIM_FOV) * AIM_SCAN_SIZE + (ox + AIM_FOV)) * 4;
+    return isTargetPixel(p[2], p[1], p[0]);
 }
 
-// فحص واحد للشاشة 301x301
+// One BitBlt per frame feeds BOTH the trigger and the aimbot
 static bool grabScreen(int cx, int cy) {
-    if (!BitBlt(g_memDC, 0, 0, SCAN_SIZE, SCAN_SIZE, g_screenDC,
-                cx - FOV, cy - FOV, SRCCOPY))
+    if (!BitBlt(g_memDC, 0, 0, AIM_SCAN_SIZE, AIM_SCAN_SIZE, g_screenDC,
+                cx - AIM_FOV, cy - AIM_FOV, SRCCOPY))
         return false;
     GdiFlush();
     return true;
 }
 
-// عدد البكسلات البنفسجية داخل 17x17 حول الكروسهير
-static int trigCount(void) {
+// Trigger count: the exact 11x11 reading of the original file, from the frame
+static int countTargetPixels(void) {
     int hits = 0;
-    for (int oy = -TRIG_RADIUS; oy <= TRIG_RADIUS; ++oy)
-        for (int ox = -TRIG_RADIUS; ox <= TRIG_RADIUS; ++ox)
+    for (int oy = -SCAN_RADIUS; oy <= SCAN_RADIUS; ++oy)
+        for (int ox = -SCAN_RADIUS; ox <= SCAN_RADIUS; ++ox)
             if (bufTarget(ox, oy)) ++hits;
     return hits;
 }
 
 static void sendLeftClick(void) {
     InterceptionMouseStroke s;
-    std::memset(&s, 0, sizeof(s));
+    memset(&s, 0, sizeof(s));
     s.state = INTERCEPTION_MOUSE_LEFT_BUTTON_DOWN;
     ic_send(g_ctx, g_mouse, reinterpret_cast<const InterceptionStroke*>(&s), 1);
-    Sleep(randRange(DELAY_MIN, DELAY_MAX));   // ضغطة الكلك 7-18ms
-    std::memset(&s, 0, sizeof(s));
+    Sleep(SHOT_HOLD);
+    memset(&s, 0, sizeof(s));
     s.state = INTERCEPTION_MOUSE_LEFT_BUTTON_UP;
     ic_send(g_ctx, g_mouse, reinterpret_cast<const InterceptionStroke*>(&s), 1);
+    ++g_shots;
 }
 
-static void moveMouseRelative(int x, int y) {
-    INPUT in = {0};
-    in.type = INPUT_MOUSE;
-    in.mi.dwFlags = MOUSEEVENTF_MOVE;
-    in.mi.dx = x;
-    in.mi.dy = y;
-    SendInput(1, &in, sizeof(INPUT));
+// Relative mouse move through the SAME Interception device as the clicks
+static void sendMouseMove(int dx, int dy) {
+    if (!dx && !dy) return;
+    InterceptionMouseStroke s;
+    memset(&s, 0, sizeof(s));
+    s.state = 0;      // no buttons
+    s.flags = 0;      // MOUSE_MOVE_RELATIVE
+    s.x = dx;
+    s.y = dy;
+    if (ic_send(g_ctx, g_mouse, reinterpret_cast<const InterceptionStroke*>(&s), 1) <= 0) {
+        INPUT in;
+        memset(&in, 0, sizeof(in));
+        in.type = INPUT_MOUSE;
+        in.mi.dwFlags = MOUSEEVENTF_MOVE;
+        in.mi.dx = dx;
+        in.mi.dy = dy;
+        SendInput(1, &in, sizeof(in));
+    }
 }
 
-// ==================== Aimbot (STRONG HEAD) ====================
-struct AimPoint { int dx, dy; };
+// ===================== Aimbot (strong head lock) ============================
+struct AimPoint { int dx, dy, pixels; };
 
-// 1) أقرب بكسل بنفسجي للكروسهير
-// 2) BFS يجمع حدود جسم الهدف المتصلة به (مع جسر فجوات AIM_BRIDGE)
-// 3) يأخذ متوسط أعلى AIM_HEAD% فقط = الراس
-static bool aimFind(AimPoint& out) {
-    const int F2 = FOV * FOV;
-    int bestD2 = 0x7fffffff, bx = 0, by = 0;
+// 1) seed: if we already had a lock, stay on the SAME enemy (search around
+//    the old point); otherwise take the nearest target pixel to the crosshair
+// 2) BFS the connected body component (AIM_BRIDGE bridges outline gaps)
+// 3) the top AIM_HEAD_PCT% of the body = head band -> centroid + small inset
+static bool aimFind(AimPoint& out, bool hasLast, int lastDx, int lastDy) {
+    const unsigned char* base = (const unsigned char*)g_bits;
+    bool haveSeed = false;
+    int seedX = 0, seedY = 0;
 
-    for (int oy = -FOV; oy <= FOV; ++oy) {
-        int maxx = (int)std::sqrt((double)(F2 - oy * oy));
-        for (int ox = -maxx; ox <= maxx; ++ox) {
-            if (!bufTarget(ox, oy)) continue;
-            int d2 = ox * ox + oy * oy;
-            if (d2 < bestD2) { bestD2 = d2; bx = ox; by = oy; }
+    if (hasLast) {
+        int x0 = lastDx - AIM_STICK_RADIUS; if (x0 < -AIM_FOV) x0 = -AIM_FOV;
+        int x1 = lastDx + AIM_STICK_RADIUS; if (x1 >  AIM_FOV) x1 =  AIM_FOV;
+        int y0 = lastDy - AIM_STICK_RADIUS; if (y0 < -AIM_FOV) y0 = -AIM_FOV;
+        int y1 = lastDy + AIM_STICK_RADIUS; if (y1 >  AIM_FOV) y1 =  AIM_FOV;
+        int best = 0x7fffffff;
+        for (int oy = y0; oy <= y1; ++oy) {
+            const unsigned char* row =
+                base + ((oy + AIM_FOV) * AIM_SCAN_SIZE + AIM_FOV) * 4;
+            for (int ox = x0; ox <= x1; ++ox) {
+                const unsigned char* p = row + ox * 4;
+                if (!isTargetPixel(p[2], p[1], p[0])) continue;
+                int ddx = ox - lastDx, ddy = oy - lastDy;
+                int d2 = ddx * ddx + ddy * ddy;
+                if (d2 < best) { best = d2; seedX = ox; seedY = oy; haveSeed = true; }
+            }
         }
     }
-    if (bestD2 == 0x7fffffff) return false;
 
-    std::memset(g_seen, 0, sizeof(g_seen));
+    if (!haveSeed) {
+        const int F2 = AIM_FOV * AIM_FOV;
+        int best = 0x7fffffff;
+        for (int oy = -AIM_FOV; oy <= AIM_FOV; ++oy) {
+            int maxx = (int)std::sqrt((double)(F2 - oy * oy));
+            const unsigned char* row =
+                base + ((oy + AIM_FOV) * AIM_SCAN_SIZE + AIM_FOV) * 4;
+            for (int ox = -maxx; ox <= maxx; ++ox) {
+                const unsigned char* p = row + ox * 4;
+                if (!isTargetPixel(p[2], p[1], p[0])) continue;
+                int d2 = ox * ox + oy * oy;
+                if (d2 < best) { best = d2; seedX = ox; seedY = oy; haveSeed = true; }
+            }
+        }
+    }
+    if (!haveSeed) return false;
+
+    // BFS the connected body
+    memset(g_seen, 0, sizeof(g_seen));
     int qh = 0, qt = 0;
-    int start = (by + FOV) * SCAN_SIZE + (bx + FOV);
+    int start = (seedY + AIM_FOV) * AIM_SCAN_SIZE + (seedX + AIM_FOV);
     g_seen[start] = 1;
     g_queue[qt++] = start;
+    int minY = seedY, maxY = seedY;
 
-    int minY = by, maxY = by;
     while (qh < qt) {
         int idx = g_queue[qh++];
-        int py = idx / SCAN_SIZE - FOV;
-        int px = idx % SCAN_SIZE - FOV;
+        int py = idx / AIM_SCAN_SIZE - AIM_FOV;
+        int px = idx % AIM_SCAN_SIZE - AIM_FOV;
         if (py < minY) minY = py;
         if (py > maxY) maxY = py;
 
         for (int dy = -AIM_BRIDGE; dy <= AIM_BRIDGE; ++dy) {
+            int ny = py + dy;
+            if (ny < -AIM_FOV || ny > AIM_FOV) continue;
             for (int dx = -AIM_BRIDGE; dx <= AIM_BRIDGE; ++dx) {
                 if (!dx && !dy) continue;
-                int nx = px + dx, ny = py + dy;
-                if (nx < -FOV || nx > FOV || ny < -FOV || ny > FOV) continue;
-                int nidx = (ny + FOV) * SCAN_SIZE + (nx + FOV);
+                int nx = px + dx;
+                if (nx < -AIM_FOV || nx > AIM_FOV) continue;
+                int nidx = (ny + AIM_FOV) * AIM_SCAN_SIZE + (nx + AIM_FOV);
                 if (g_seen[nidx]) continue;
-                if (!bufTarget(nx, ny)) continue;
+                const unsigned char* p = base + (size_t)nidx * 4;
+                if (!isTargetPixel(p[2], p[1], p[0])) continue;
                 g_seen[nidx] = 1;
                 g_queue[qt++] = nidx;
             }
@@ -263,41 +342,82 @@ static bool aimFind(AimPoint& out) {
 
     if (qt < AIM_MIN_PIX) return false;
 
+    // head band = top AIM_HEAD_PCT% of the body
     int height = maxY - minY + 1;
-    int band = (height * AIM_HEAD) / 100;
+    int band = (height * AIM_HEAD_PCT) / 100;
     if (band < 3) band = 3;
     int topLimit = minY + band - 1;
+    if (topLimit > maxY) topLimit = maxY;
 
     long hx = 0, hy = 0;
     int hn = 0;
     for (int i = 0; i < qt; ++i) {
         int idx = g_queue[i];
-        int py = idx / SCAN_SIZE - FOV;
+        int py = idx / AIM_SCAN_SIZE - AIM_FOV;
         if (py > topLimit) continue;
-        int px = idx % SCAN_SIZE - FOV;
-        hx += px;
+        hx += (idx % AIM_SCAN_SIZE) - AIM_FOV;
         hy += py;
         ++hn;
     }
 
-    if (hn <= 0) {
-        long sx = 0, sy = 0;
+    if (hn < AIM_MIN_PIX) {
+        // head band too thin -> fall back to the body centre
+        hx = hy = 0; hn = 0;
         for (int i = 0; i < qt; ++i) {
             int idx = g_queue[i];
-            sx += idx % SCAN_SIZE - FOV;
-            sy += idx / SCAN_SIZE - FOV;
+            hx += (idx % AIM_SCAN_SIZE) - AIM_FOV;
+            hy += idx / AIM_SCAN_SIZE - AIM_FOV;
+            ++hn;
         }
-        out.dx = (int)(sx / qt);
-        out.dy = (int)(sy / qt);
-        return true;
+    } else {
+        int inset = (band * AIM_HEAD_INSET) / 100;
+        hy += (long)hn * inset;
     }
 
     out.dx = (int)(hx / hn);
-    out.dy = (int)(hy / hn) + AIM_HEAD_DROP;
+    out.dy = (int)(hy / hn);
+    out.pixels = qt;
     return true;
 }
 
-// ==================== Foreground check ====================
+// Smooth pull toward the head point.
+// Self-correcting: the frame is re-read every loop, so mouse sensitivity
+// does not matter — the error shrinks frame by frame.
+static void aimMove(int dx, int dy) {
+    int dist2 = dx * dx + dy * dy;
+    if (dist2 == 0) return;
+
+    float dist = (float)std::sqrt((double)dist2);
+    float fx, fy;
+
+    if (dist <= (float)AIM_SNAP_DIST) {
+        fx = (float)dx;
+        fy = (float)dy;
+    } else {
+        float f = (dist > (float)AIM_FAR_DIST) ? AIM_SMOOTH_FAR : AIM_SMOOTH_NEAR;
+        fx = (float)dx * f;
+        fy = (float)dy * f;
+    }
+
+    float mag = (float)std::sqrt((double)(fx * fx + fy * fy));
+    if (mag > (float)AIM_MAX_STEP) {
+        fx *= (float)AIM_MAX_STEP / mag;
+        fy *= (float)AIM_MAX_STEP / mag;
+    }
+
+    int mx = (int)fx;
+    int my = (int)fy;
+    if (mx == 0 && fx != 0.0f) mx = (fx > 0.0f) ? 1 : -1;
+    if (my == 0 && fy != 0.0f) my = (fy > 0.0f) ? 1 : -1;
+
+    mx += randRange(-AIM_JITTER, AIM_JITTER);
+    my += randRange(-AIM_JITTER, AIM_JITTER);
+
+    sendMouseMove(mx, my);
+}
+
+// ----------------------------------------------------------------------------
+
 static bool isValorantForeground(void) {
     HWND fg = GetForegroundWindow();
     if (!fg) return false;
@@ -341,7 +461,46 @@ static bool keyTapped(int vk) {
     return tapped;
 }
 
-// ==================== Main ====================
+// Print the most frequent vivid colors around the crosshair (calibration).
+static void sampleColors(void) {
+    int cx, cy;
+    crosshairCenter(cx, cy);
+
+    enum { Q = 512 };
+    static int cnt[Q], sr[Q], sg[Q], sb[Q];
+    memset(cnt, 0, sizeof(cnt));
+    memset(sr, 0, sizeof(sr));
+    memset(sg, 0, sizeof(sg));
+    memset(sb, 0, sizeof(sb));
+
+    const int R = 16;
+    for (int y = cy - R; y <= cy + R; ++y) {
+        for (int x = cx - R; x <= cx + R; ++x) {
+            COLORREF c = GetPixel(g_screenDC, x, y);
+            if (c == CLR_INVALID) continue;
+            int r = GetRValue(c), g = GetGValue(c), b = GetBValue(c);
+            int mx = r > g ? (r > b ? r : b) : (g > b ? g : b);
+            int mn = r < g ? (r < b ? r : b) : (g < b ? g : b);
+            if (mx < 110 || (mx - mn) < 70) continue;   // skip dark / grey pixels
+            int k = ((r >> 5) << 6) | ((g >> 5) << 3) | (b >> 5);
+            ++cnt[k]; sr[k] += r; sg[k] += g; sb[k] += b;
+        }
+    }
+
+    printf("[SAMPLE] vivid colors around the crosshair (top 4):\n");
+    for (int n = 0; n < 4; ++n) {
+        int best = -1;
+        for (int i = 0; i < Q; ++i)
+            if (cnt[i] > 0 && (best < 0 || cnt[i] > cnt[best])) best = i;
+        if (best < 0) break;
+        int c = cnt[best];
+        printf("    RGB(%3d,%3d,%3d)  x%d\n", sr[best] / c, sg[best] / c, sb[best] / c, c);
+        cnt[best] = 0;
+    }
+    printf("[SAMPLE] matching now: RGB(%d,%d,%d) +/- %d  (ENEMY_COLOR=%d)\n",
+           TARGET_R, TARGET_G, TARGET_B, COLOR_TOLERANCE, ENEMY_COLOR);
+}
+
 int main(void) {
     SetProcessDPIAware();
     timeBeginPeriod(1);
@@ -350,7 +509,7 @@ int main(void) {
     if (g_rng == 0) g_rng = 0x1234567u;
 
     printf("=====================================================\n");
-    printf("  Valorant External - Trigger + Auto + STRONG Head Aimbot\n");
+    printf("  Valorant TriggerBot + STRONG Head Aimbot (external)\n");
     printf("=====================================================\n");
 
     if (!loadInterception()) { timeEndPeriod(1); return 1; }
@@ -358,7 +517,10 @@ int main(void) {
     g_ctx = ic_create_context();
     if (!g_ctx) {
         printf("ERROR: interception_create_context() failed.\n");
-        printf("  Run as admin: install-interception.exe /install, then reboot.\n");
+        printf("  1) In an ADMIN terminal run:\n");
+        printf("     \"...\\Interception\\command line installer\\install-interception.exe\" /install\n");
+        printf("     then reboot Windows.\n");
+        printf("  2) Start triggerbot.exe as administrator.\n");
         timeEndPeriod(1);
         return 1;
     }
@@ -366,7 +528,7 @@ int main(void) {
     for (int i = 0; i < INTERCEPTION_MAX_MOUSE; ++i) {
         InterceptionDevice dev = INTERCEPTION_MOUSE(i);
         wchar_t hwid[512];
-        std::memset(hwid, 0, sizeof(hwid));
+        memset(hwid, 0, sizeof(hwid));
         unsigned int n = ic_get_hardware_id(g_ctx, dev, hwid,
                                             (unsigned int)(sizeof(hwid) - 2));
         if (n > 0) { g_mouse = dev; break; }
@@ -378,13 +540,14 @@ int main(void) {
         return 1;
     }
 
+    // GDI resources for grabbing the frame around the crosshair.
     g_screenDC = GetDC(nullptr);
     g_memDC = CreateCompatibleDC(g_screenDC);
     BITMAPINFO bmi;
-    std::memset(&bmi, 0, sizeof(bmi));
+    memset(&bmi, 0, sizeof(bmi));
     bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
-    bmi.bmiHeader.biWidth = SCAN_SIZE;
-    bmi.bmiHeader.biHeight = -SCAN_SIZE;
+    bmi.bmiHeader.biWidth = AIM_SCAN_SIZE;
+    bmi.bmiHeader.biHeight = -AIM_SCAN_SIZE;    // top-down
     bmi.bmiHeader.biPlanes = 1;
     bmi.bmiHeader.biBitCount = 32;
     bmi.bmiHeader.biCompression = BI_RGB;
@@ -398,175 +561,116 @@ int main(void) {
 
     int cx, cy;
     crosshairCenter(cx, cy);
-    printf("Screen       : %d x %d  (center %d,%d)\n",
+    printf("Screen       : %d x %d  (crosshair pixel %d,%d)\n",
            GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN), cx, cy);
-    printf("Color        : PURPLE (250,100,250) +/- %d\n", PIX_TOL);
-    printf("Delays       : %d-%d ms\n", DELAY_MIN, DELAY_MAX);
-    printf("F8 Triggerbot: %d shots | %dms gap | %dms cycle\n",
-           TRIG_SHOTS, TRIG_GAP, TRIG_CYCLE);
-    printf("F3 Auto      : every %dms\n", AUTO_INTERVAL);
-    printf("F9 Aimbot    : FOV %d | smooth %.2f/%.2f | step %d | snap %d | dead %d | react %d-%dms | HEAD %d%% | keep %dms\n",
-           FOV, AIM_SMOOTH, AIM_SMOOTH_FAR, AIM_MAX_STEP, AIM_SNAP_DIST, AIM_DEADZONE,
-           AIM_REACT_MIN, AIM_REACT_MAX, AIM_HEAD, AIM_LOST_MS);
-    printf("Quit         : F10\n");
-    printf("Status       : OFF\n\n");
-    SetConsoleTitleA("Valorant Trigger+AimSTRONG [Purple] - OFF");
+    printf("Interception : mouse device %d\n", g_mouse);
+    printf("Color        : RGB(%d,%d,%d) +/- %d (%s)\n", TARGET_R, TARGET_G, TARGET_B,
+           COLOR_TOLERANCE, ENEMY_COLOR == 1 ? "Purple preset" : "Yellow preset");
+    printf("Triggerbot   : F8 | %dx%d | need %d px | reaction %d-%d ms | cooldown %d ms\n",
+           SCAN_RADIUS * 2 + 1, SCAN_RADIUS * 2 + 1, MIN_PIXELS,
+           REACTION_MIN, REACTION_MAX, SHOT_COOLDOWN);
+    printf("Aimbot       : F7 | FOV %dpx | head %d%% | smooth %.2f/%.2f | step %d | snap %d | dead %d | react %d-%d ms\n",
+           AIM_FOV, AIM_HEAD_PCT, AIM_SMOOTH_NEAR, AIM_SMOOTH_FAR, AIM_MAX_STEP,
+           AIM_SNAP_DIST, AIM_DEADZONE, AIM_REACT_MIN, AIM_REACT_MAX);
+    printf("Sample color : F9 | Quit : F10\n");
+    printf("Status       : OFF\n");
+    printf("NOTE: set Valorant display mode to Windowed Fullscreen and set the\n");
+    printf("      Enemy Highlight Color to Purple.\n\n");
+    SetConsoleTitleA("Valorant Trigger+Aim [Purple] - OFF");
 
-    bool trigOn = false, autoOn = false, aimOn = false;
+    bool trigOn = false;
+    bool aimOn  = false;
     bool trigArmed = false;
-    bool autoArmed = false;
+    ULONGLONG trigReadyAt = 0;
+    ULONGLONG nextShotAt = 0;
+
     bool aimHas = false;
-    AimPoint aimLast = {0, 0};
-    int  trigShots = 0;
-    ULONGLONG trigReady = 0, trigCycleStart = 0, trigCycleEnd = 0, trigNextShot = 0;
-    ULONGLONG autoReady = 0, autoNext = 0;
-    ULONGLONG aimReactAt = 0, aimLostAt = 0, lastAimDbg = 0;
+    AimPoint aimLast = {0, 0, 0};
+    ULONGLONG aimReactAt = 0;
+    ULONGLONG aimLostAt = 0;
+    ULONGLONG lastAimDbg = 0;
 
     for (;;) {
         if (keyTapped(KEY_QUIT)) break;
 
-        if (keyTapped(KEY_TRIG_TOGGLE)) {
+        if (keyTapped(KEY_TOGGLE)) {
             trigOn = !trigOn;
             trigArmed = false;
-            trigShots = 0;
-            trigReady = trigCycleEnd = trigNextShot = 0;
-            printf("Triggerbot F8: %s\n", trigOn ? "ON" : "OFF");
+            printf("Trigger: %s\n", trigOn ? "ON" : "OFF");
+            SetConsoleTitleA((trigOn || aimOn) ? "Valorant Trigger+Aim [Purple] - ON"
+                                               : "Valorant Trigger+Aim [Purple] - OFF");
         }
-        if (keyTapped(KEY_AUTO_TOGGLE)) {
-            autoOn = !autoOn;
-            autoArmed = false;
-            autoReady = autoNext = 0;
-            printf("Auto F3: %s\n", autoOn ? "ON" : "OFF");
-        }
+
         if (keyTapped(KEY_AIM_TOGGLE)) {
             aimOn = !aimOn;
             aimHas = false;
-            printf("Aimbot F9: %s\n", aimOn ? "ON" : "OFF");
+            printf("Aimbot : %s\n", aimOn ? "ON" : "OFF");
+            SetConsoleTitleA((trigOn || aimOn) ? "Valorant Trigger+Aim [Purple] - ON"
+                                               : "Valorant Trigger+Aim [Purple] - OFF");
         }
-        SetConsoleTitleA((trigOn || autoOn || aimOn)
-            ? "Valorant Trigger+AimSTRONG [Purple] - ON"
-            : "Valorant Trigger+AimSTRONG [Purple] - OFF");
 
-        if (!isValorantForeground()) { Sleep(1); continue; }
+        if (keyTapped(KEY_SAMPLE)) sampleColors();
+
+        if ((!trigOn && !aimOn) || !isValorantForeground()) {
+            trigArmed = false;
+            aimHas = false;
+            Sleep(1);
+            continue;
+        }
 
         int tx, ty;
         crosshairCenter(tx, ty);
         if (!grabScreen(tx, ty)) { Sleep(1); continue; }
 
         ULONGLONG now = GetTickCount64();
-
         bool userFiring = (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
-        bool hasTarget = (trigCount() >= TRIG_MIN);
 
-        // ---------- F8 Triggerbot ----------
-        if (trigOn && !userFiring) {
-            if (trigShots == 0) {
-                if (now >= trigCycleEnd) {
-                    if (hasTarget) {
-                        if (!trigArmed) {
-                            trigArmed = true;
-                            trigReady = now + (ULONGLONG)randRange(DELAY_MIN, DELAY_MAX);
-                        }
-                        if (now >= trigReady) {
-                            sendLeftClick();
-                            trigCycleStart = GetTickCount64();
-                            trigShots = 1;
-                            trigArmed = false;
-                            trigNextShot = trigCycleStart + TRIG_GAP;
-                        }
-                    } else {
-                        trigArmed = false;
-                        trigReady = 0;
-                    }
+        // ---------- Triggerbot (F8) ----------
+        if (trigOn && !userFiring && now >= nextShotAt) {
+            int hits = countTargetPixels();
+            if (hits >= MIN_PIXELS) {
+                if (!trigArmed) {
+                    trigArmed = true;
+                    trigReadyAt = now + (ULONGLONG)randRange(REACTION_MIN, REACTION_MAX);
                 }
-            } else {
-                if (now >= trigNextShot) {
-                    if (hasTarget) {
-                        sendLeftClick();
-                        ++trigShots;
-                    } else {
-                        trigShots = TRIG_SHOTS;
-                    }
-                    if (trigShots >= TRIG_SHOTS) {
-                        trigShots = 0;
-                        trigCycleEnd = trigCycleStart + TRIG_CYCLE;
-                    } else {
-                        trigNextShot = GetTickCount64() + TRIG_GAP;
-                    }
-                }
-            }
-        }
-
-        // ---------- F3 Auto ----------
-        if (autoOn && !userFiring && now >= autoNext) {
-            if (hasTarget) {
-                if (!autoArmed) {
-                    autoArmed = true;
-                    autoReady = now + (ULONGLONG)randRange(DELAY_MIN, DELAY_MAX);
-                }
-                if (now >= autoReady) {
+                if (now >= trigReadyAt) {
                     sendLeftClick();
-                    autoNext = GetTickCount64() + AUTO_INTERVAL;
-                    autoArmed = false;
-                    autoReady = 0;
+                    nextShotAt = GetTickCount64() + SHOT_COOLDOWN;
+                    trigArmed = false;
                 }
             } else {
-                autoArmed = false;
-                autoReady = 0;
+                trigArmed = false;
             }
         }
 
-        // ---------- F9 Aimbot (STRONG HEAD LOCK) ----------
+        // ---------- Aimbot (F7) ----------
         if (aimOn) {
-            AimPoint t;
-            bool found = aimFind(t);
+            AimPoint p = {0, 0, 0};
+            bool found = aimFind(p, aimHas, aimLast.dx, aimLast.dy);
 
             if (found) {
-                if (!aimHas) {
+                if (!aimHas)
                     aimReactAt = now + (ULONGLONG)randRange(AIM_REACT_MIN, AIM_REACT_MAX);
-                }
-                aimLast = t;
+                aimLast = p;
                 aimHas = true;
                 aimLostAt = now;
-            } else if (aimHas && now - aimLostAt > AIM_LOST_MS) {
+            } else if (aimHas && (now - aimLostAt) > AIM_LOST_MS) {
                 aimHas = false;
             }
 
             if (aimHas && now >= aimReactAt) {
-                int dx = aimLast.dx;
-                int dy = aimLast.dy;
-                int dist = (int)std::sqrt((double)(dx * dx + dy * dy));
-
-                if (dist > AIM_DEADZONE) {
-                    float fx, fy;
-                    if (dist <= AIM_SNAP_DIST) {
-                        // قريب من الراس: سحب كامل (snap)
-                        fx = (float)dx;
-                        fy = (float)dy;
-                    } else {
-                        float smooth = (dist > AIM_FAR_DIST) ? AIM_SMOOTH_FAR : AIM_SMOOTH;
-                        fx = dx * smooth;
-                        fy = dy * smooth;
-                    }
-                    float mag = (float)std::sqrt((double)(fx * fx + fy * fy));
-                    if (mag > (float)AIM_MAX_STEP) {
-                        fx *= (float)AIM_MAX_STEP / mag;
-                        fy *= (float)AIM_MAX_STEP / mag;
-                    }
-                    int mx = (int)fx;
-                    int my = (int)fy;
-                    if (mx == 0 && fx != 0.0f) mx = (fx > 0) ? 1 : -1;
-                    if (my == 0 && fy != 0.0f) my = (fy > 0) ? 1 : -1;
-                    mx += randRange(-AIM_JITTER, AIM_JITTER);
-                    my += randRange(-AIM_JITTER, AIM_JITTER);
-                    moveMouseRelative(mx, my);
-                }
+                int adx = aimLast.dx;
+                int ady = aimLast.dy;
+                if (adx * adx + ady * ady > AIM_DEADZONE * AIM_DEADZONE)
+                    aimMove(adx, ady);
             }
 
             if (now - lastAimDbg >= 500) {
                 lastAimDbg = now;
-                if (aimHas) printf("[AIM] lock dx=%d dy=%d\n", aimLast.dx, aimLast.dy);
-                else        printf("[AIM] ON - no target in FOV %dpx\n", FOV);
+                if (aimHas)
+                    printf("[AIM] lock dx=%d dy=%d px=%d\n", aimLast.dx, aimLast.dy, aimLast.pixels);
+                else
+                    printf("[AIM] ON - no target in FOV %dpx\n", AIM_FOV);
             }
         } else {
             aimHas = false;
@@ -580,6 +684,6 @@ int main(void) {
     if (g_screenDC) ReleaseDC(nullptr, g_screenDC);
     if (g_ctx) ic_destroy_context(g_ctx);
     timeEndPeriod(1);
-    printf("Exit.\n");
+    printf("Exit. Shots fired: %d\n", g_shots);
     return 0;
 }
