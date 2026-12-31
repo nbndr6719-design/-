@@ -1,9 +1,8 @@
 // ============================================================================
-//  Valorant HEAD Aimbot (calm) — NO TRIGGERBOT
-//  File name: triggerbot.cpp
-//  Keys: F7 = Aimbot | F9 = Sample | F10 = Quit
-//  - Aims at the HEAD only (no neck)
-//  - No clicks / no recoil / no triggerbot
+//  Valorant HEAD Aimbot (flick + head-lock) — NO TRIGGERBOT
+//  File: triggerbot.cpp
+//  Build: g++ -O2 -std=c++17 -static triggerbot.cpp -o triggerbot.exe -luser32 -lgdi32 -lwinmm
+//  Keys: F7 = Aimbot ON/OFF | F9 = Sample color | F10 = Quit
 // ============================================================================
 
 #define WIN32_LEAN_AND_MEAN
@@ -18,6 +17,7 @@
 #include <cstdlib>
 #include <cstdint>
 #include <cmath>
+#include <algorithm>
 
 #ifdef _MSC_VER
 #pragma comment(lib, "user32.lib")
@@ -29,32 +29,44 @@
 #define ENEMY_COLOR      1
 #define COLOR_TOLERANCE  65
 
-// ---- Aimbot (HEAD + calm, no shake) ----
-#define AIM_FOV            200
-#define AIM_MIN_PIX        6      // أقل بكسل للهدف
-#define AIM_MAX_PIX        14000  // أكبر من كذا = شي بالخريطة مو عدو
-#define AIM_MIN_HEIGHT     6      // أقل طول للجسم (بكسل)
-#define AIM_MAX_HEIGHT     320
-#define AIM_MAX_WIDTH      170
-#define AIM_BRIDGE         3
-#define AIM_LOST_MS        180
-#define AIM_HEAD_BAND_PCT  26     // أعلى 26% من الجسم = منطقة الرأس
-#define AIM_HEAD_Y_PCT     10     // مركز الرأس: 10% من أعلى الكتلة
-#define AIM_SHAPE_PCT      15     // أعلى 15% يقارن مع أعرض صف (فلتر شكل الإنسان)
-#define AIM_STICKY_BONUS   30.0f  // أفضلية لآخر رأس (يمنع التنقل)
-#define AIM_TGT_ALPHA      0.22f  // تنعيم نقطة الهدف (أقل = أهدأ)
-#define AIM_SMOOTH_NEAR    0.30f
-#define AIM_SMOOTH_FAR     0.48f
-#define AIM_SPEED_NEAR     700.0f
-#define AIM_SPEED_FAR      1650.0f
-#define AIM_SPEED_FINE     190.0f
-#define AIM_FINE_DIST      12
-#define AIM_FAR_DIST       70
-#define AIM_MAX_STEP       22
-#define AIM_RAMP_MS        140
-#define AIM_DEADZONE       2.4f
-#define AIM_REACT_MIN      6
-#define AIM_REACT_MAX      14
+// ---- Aimbot: HEAD only ----
+#define AIM_FOV              200
+#define AIM_MIN_PIX          6
+#define AIM_MAX_PIX          14000
+#define AIM_MIN_HEIGHT       6
+#define AIM_MAX_HEIGHT       320
+#define AIM_MAX_WIDTH        170
+#define AIM_BRIDGE           3
+#define AIM_LOST_MS          160
+
+// ---- كشف الرأس ----
+#define AIM_HEAD_BAND_PCT    30     // أقصى ارتفاع للرأس (نسبة من الجسم)
+#define AIM_CROWN_PCT        8      // أعلى 8% من الجسم = تاج الرأس
+#define AIM_CROWN_MAX_ROWS   4      // أقصى عدد صفوف للتاج
+#define AIM_NECK_RATIO       1.42f  // قفزة العرض عند الكتف
+#define AIM_NECK_GROW_PCT    25     // القفزة لازم أكبر 25% من الصف اللي فوقها
+#define AIM_FALLBACK_HEAD_PCT 15    // احتياط: أعلى 15% لو ما فيه قفزة واضحة
+#define AIM_HEAD_Y_PCT       42     // نقطة التصويب داخل الرأس (42% = جبهة/عين)
+#define AIM_SHAPE_PCT        15
+
+#define AIM_STICKY_BONUS     34.0f
+#define AIM_TGT_ALPHA        0.34f
+#define AIM_TGT_ALPHA_SLOW   0.13f
+#define AIM_SMOOTH_NEAR      0.26f
+#define AIM_SMOOTH_FAR       0.44f
+#define AIM_SPEED_NEAR       820.0f
+#define AIM_SPEED_FAR        1900.0f
+#define AIM_SPEED_FINE       150.0f
+#define AIM_FINE_DIST        10
+#define AIM_FAR_DIST         90
+#define AIM_MAX_STEP         26
+#define AIM_FLICK_STRENGTH   0.70f
+#define AIM_FLICK_SPEED      3600.0f
+#define AIM_FLICK_MS         90
+#define AIM_RAMP_MS          120
+#define AIM_DEADZONE         1.6f
+#define AIM_REACT_MIN        3
+#define AIM_REACT_MAX        8
 
 #define OFFSET_X         0
 #define OFFSET_Y         0
@@ -146,6 +158,7 @@ static bool                g_fgIsVal  = false;
 static float               g_aimSx    = 0.0f, g_aimSy = 0.0f;
 static bool                g_aimSInit = false;
 static float               g_accX     = 0.0f, g_accY  = 0.0f;
+static float               g_lastDirX = 0.0f, g_lastDirY = 0.0f;
 
 static unsigned char g_seen[AIM_SCAN_SIZE * AIM_SCAN_SIZE];
 static int           g_queue[AIM_SCAN_SIZE * AIM_SCAN_SIZE];
@@ -203,7 +216,7 @@ static void sendMouseMove(int dx, int dy) {
 }
 
 // ===================== Aimbot (HEAD, every blob checked) =====================
-struct AimPoint { int dx, dy, pixels, height; };
+struct AimPoint { int dx, dy, pixels, height, headH; };
 
 static bool aimFind(AimPoint& out, bool hasLast, int lastDx, int lastDy) {
     const unsigned char* base = (const unsigned char*)g_bits;
@@ -272,19 +285,15 @@ static bool aimFind(AimPoint& out, bool hasLast, int lastDx, int lastDy) {
             const int height = maxY - minY + 1;
             const int width  = maxX - minX + 1;
 
-            // ---- فلترة أشياء الخريطة البنفسجية ----
+            // ---- فلترة أشياء الخريطة ----
             if (total < AIM_MIN_PIX) continue;
             if (total > AIM_MAX_PIX) continue;
             if (height < AIM_MIN_HEIGHT || height > AIM_MAX_HEIGHT) continue;
             if (width > AIM_MAX_WIDTH) continue;
             if (width > (height * 115) / 100 + 6) continue;   // عريض/مسطح = ديكال أرض
-            if (minY <= -F + 1) continue;                     // الرأس مقصوص عند حافة الفحص
+            if (minY <= -F + 1) continue;                     // الرأس مقصوص بحافة الفحص
 
-            int band = (height * AIM_HEAD_BAND_PCT) / 100;
-            if (band < 3) band = 3;
-            int topEnd = minY + band - 1;
-            if (topEnd > maxY) topEnd = maxY;
-
+            // ---- فلتر شكل الإنسان (الرأس أضيق من الكتف) ----
             int shapeEnd = minY + (height * AIM_SHAPE_PCT) / 100;
             if (shapeEnd < minY + 1) shapeEnd = minY + 1;
             if (shapeEnd > maxY) shapeEnd = maxY;
@@ -297,24 +306,76 @@ static bool aimFind(AimPoint& out, bool hasLast, int lastDx, int lastDy) {
                 if (w > bodyMaxW) bodyMaxW = w;
                 if (y <= shapeEnd && w > topMaxW) topMaxW = w;
             }
-            // رأس الإنسان أضيق من كتفه — الصندوق/الجدار البنفسجي ما ينطبق عليه
             if (bodyMaxW >= 8 && topMaxW * 100 > bodyMaxW * 85) continue;
 
-            // ---- نقطة الرأس ----
-            double sumX = 0.0;
-            int rows = 0;
-            for (int y = minY; y <= topEnd; ++y) {
+            // ---- كشف الرأس: تاج (8% بحد أقصى 4 صفوف) -> قفزة الكتف ----
+            int crownRows = (height * AIM_CROWN_PCT) / 100;
+            if (crownRows < 1) crownRows = 1;
+            if (crownRows > AIM_CROWN_MAX_ROWS) crownRows = AIM_CROWN_MAX_ROWS;
+            if (crownRows > height) crownRows = height;
+
+            int headW = 0;
+            for (int y = minY; y < minY + crownRows && y <= maxY; ++y) {
                 int rr = y + F;
                 if (rr < 0 || rr >= S || g_rowCnt[rr] <= 0) continue;
-                sumX += (double)(g_rowMin[rr] + g_rowMax[rr]) * 0.5;
+                int w = g_rowMax[rr] - g_rowMin[rr] + 1;
+                if (w > headW) headW = w;
+            }
+            if (headW < 2) headW = 2;
+
+            int neckLimit = minY + (height * AIM_HEAD_BAND_PCT) / 100 - 1;
+            if (neckLimit < minY + 1) neckLimit = minY + 1;
+            if (neckLimit > maxY) neckLimit = maxY;
+
+            const int jumpW = (int)((float)headW * AIM_NECK_RATIO + 2.0f);
+            int neckRow = -1;
+            for (int y = minY + crownRows; y <= neckLimit; ++y) {
+                int rr = y + F;
+                if (rr < 0 || rr >= S || g_rowCnt[rr] <= 0) continue;
+                int w = g_rowMax[rr] - g_rowMin[rr] + 1;
+                if (w >= jumpW) {
+                    int rrPrev = rr - 1;
+                    int wPrev = (rrPrev >= 0 && g_rowCnt[rrPrev] > 0)
+                                    ? (g_rowMax[rrPrev] - g_rowMin[rrPrev] + 1)
+                                    : headW;
+                    if (w * 100 >= wPrev * (100 + AIM_NECK_GROW_PCT)) {
+                        neckRow = y;
+                        break;
+                    }
+                }
+            }
+
+            int headEnd;
+            if (neckRow > minY) {
+                headEnd = neckRow - 1;
+            } else {
+                headEnd = minY + (height * AIM_FALLBACK_HEAD_PCT) / 100 - 1;
+            }
+            if (headEnd < minY) headEnd = minY;
+            int maxHeadH = (height * AIM_HEAD_BAND_PCT) / 100;
+            if (maxHeadH < 2) maxHeadH = 2;
+            if (headEnd - minY + 1 > maxHeadH) headEnd = minY + maxHeadH - 1;
+            if (headEnd > maxY) headEnd = maxY;
+
+            // ---- مركز الرأس (متوسط أفقي موزون بالعرض، وارتفاع داخل الرأس) ----
+            int rows = 0;
+            double sumX = 0.0, sumWt = 0.0;
+            for (int y = minY; y <= headEnd; ++y) {
+                int rr = y + F;
+                if (rr < 0 || rr >= S || g_rowCnt[rr] <= 0) continue;
+                double c = ((double)g_rowMin[rr] + (double)g_rowMax[rr]) * 0.5;
+                double w = (double)(g_rowMax[rr] - g_rowMin[rr] + 1);
+                sumX += c * w;
+                sumWt += w;
                 ++rows;
             }
-            if (rows == 0) continue;
+            if (rows == 0 || sumWt <= 0.0) continue;
 
-            double hx = sumX / (double)rows;
-            double hy = (double)minY + (double)height * ((double)AIM_HEAD_Y_PCT / 100.0);
-            if (hy < (double)minY + 1.0) hy = (double)minY + 1.0;
-            if (hy > (double)topEnd)     hy = (double)topEnd;
+            const int headH = headEnd - minY + 1;
+            double hx = sumX / sumWt;
+            double hy = (double)minY + (double)headH * ((double)AIM_HEAD_Y_PCT / 100.0);
+            if (hy < (double)minY + 0.5) hy = (double)minY + 0.5;
+            if (hy > (double)headEnd + 0.5) hy = (double)headEnd + 0.5;
 
             double dist = std::sqrt(hx * hx + hy * hy);
             if (dist > (double)F) continue;
@@ -330,6 +391,7 @@ static bool aimFind(AimPoint& out, bool hasLast, int lastDx, int lastDy) {
                 out.dy = (int)std::lround(hy);
                 out.pixels = total;
                 out.height = height;
+                out.headH  = headH;
                 found = true;
             }
         }
@@ -337,8 +399,8 @@ static bool aimFind(AimPoint& out, bool hasLast, int lastDx, int lastDy) {
     return found;
 }
 
-static void aimMove(float dx, float dy, float dtMs, float ramp) {
-    float dist = (float)std::sqrt((double)(dx * dx + dy * dy));
+static void aimMove(float dx, float dy, float dtMs, float ramp, float flick) {
+    float dist = (float)std::sqrt((double)dx * (double)dx + (double)dy * (double)dy);
     if (dist <= 0.001f) return;
 
     float strength = AIM_SMOOTH_NEAR + (AIM_SMOOTH_FAR - AIM_SMOOTH_NEAR) * ramp;
@@ -348,19 +410,41 @@ static void aimMove(float dx, float dy, float dtMs, float ramp) {
         strength = AIM_SMOOTH_FAR;
         speed = AIM_SPEED_FAR;
     }
+
+    // دفعة الفليك أول ما الهدف يظهر
+    if (flick > 0.0f) {
+        strength += (AIM_FLICK_STRENGTH - strength) * flick;
+        speed    += (AIM_FLICK_SPEED    - speed)    * flick;
+    }
+
     if (dist <= (float)AIM_FINE_DIST) {
         speed = AIM_SPEED_FINE;
-        strength *= 0.85f;            // تهدئة قريبة من الرأس = بدون اهتزاز
+        strength *= 0.70f;           // تهدئة قرب الرأس = بدون هز
+
+        const float sx = (dx >= 0.0f) ? 1.0f : -1.0f;
+        const float sy = (dy >= 0.0f) ? 1.0f : -1.0f;
+        const bool flipX = (g_lastDirX != 0.0f && sx != g_lastDirX && std::fabs(dy) < 10.0f);
+        const bool flipY = (g_lastDirY != 0.0f && sy != g_lastDirY && std::fabs(dx) < 10.0f);
+        if (flipX || flipY) {
+            strength *= 0.50f;
+            g_accX = g_accY = 0.0f;
+        }
+        g_lastDirX = sx;
+        g_lastDirY = sy;
+    } else {
+        g_lastDirX = 0.0f;
+        g_lastDirY = 0.0f;
     }
 
     float fx = dx * strength;
     float fy = dy * strength;
-    float mag = (float)std::sqrt((double)(fx * fx + fy * fy));
+    float mag = (float)std::sqrt((double)fx * (double)fx + (double)fy * (double)fy);
 
     float maxStep = speed * (dtMs * 0.001f);
     if (maxStep < 1.0f) maxStep = 1.0f;
-    if (maxStep > (float)AIM_MAX_STEP) maxStep = (float)AIM_MAX_STEP;
-    if (mag > maxStep) {
+    float cap = AIM_MAX_STEP + (float)AIM_MAX_STEP * 0.5f * flick;
+    if (maxStep > cap) maxStep = cap;
+    if (mag > maxStep && mag > 0.0f) {
         fx *= maxStep / mag;
         fy *= maxStep / mag;
     }
@@ -468,7 +552,7 @@ int main(void) {
     if (g_rng == 0) g_rng = 0x1234567u;
 
     printf("=====================================================\n");
-    printf("  Valorant HEAD Aimbot (calm) - NO TRIGGER\n");
+    printf("  Valorant HEAD Aimbot (flick + head-lock) - NO TRIGGER\n");
     printf("=====================================================\n");
 
     if (!loadInterception()) { timeEndPeriod(1); return 1; }
@@ -520,15 +604,15 @@ int main(void) {
            GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN), cx, cy);
     printf("Color        : RGB(%d,%d,%d) +/- %d (Purple)\n",
            TARGET_R, TARGET_G, TARGET_B, COLOR_TOLERANCE);
-    printf("Aimbot       : F7 | HEAD | no trigger | smooth %.2f/%.2f | speed %.0f/%.0f\n",
-           AIM_SMOOTH_NEAR, AIM_SMOOTH_FAR, AIM_SPEED_NEAR, AIM_SPEED_FAR);
+    printf("Aimbot       : F7 | HEAD | no trigger | aim %.0f%% of head\n",
+           (double)AIM_HEAD_Y_PCT);
     printf("Sample color : F9 | Quit : F10\n");
     printf("Status       : OFF\n\n");
     SetConsoleTitleA("Valorant Head Aimbot - OFF");
 
     bool aimOn = false;
     bool aimHas = false;
-    AimPoint aimLast = {0, 0, 0, 0};
+    AimPoint aimLast = {0, 0, 0, 0, 0};
     ULONGLONG aimReactAt = 0;
     ULONGLONG aimLockAt = 0;
     ULONGLONG aimLostAt = 0;
@@ -543,6 +627,7 @@ int main(void) {
             aimHas = false;
             g_aimSInit = false;
             g_accX = g_accY = 0.0f;
+            g_lastDirX = g_lastDirY = 0.0f;
             printf("Aimbot : %s\n", aimOn ? "ON" : "OFF");
             SetConsoleTitleA(aimOn ? "Valorant Head Aimbot - ON"
                                    : "Valorant Head Aimbot - OFF");
@@ -568,16 +653,20 @@ int main(void) {
         if (dt == 0) dt = 1;
         lastFrame = now;
 
-        // ---------- Aimbot (F7) : HEAD ONLY ----------
-        AimPoint p = {0, 0, 0, 0};
+        // ---------- Aimbot (F7) : HEAD + FLICK ----------
+        AimPoint p = {0, 0, 0, 0, 0};
         bool found = aimFind(p, aimHas, aimLast.dx, aimLast.dy);
+        float flick = 0.0f;
 
         if (found) {
-            if (!aimHas) {
+            const bool jumped = aimHas &&
+                (abs(p.dx - aimLast.dx) > 55 || abs(p.dy - aimLast.dy) > 55);
+            if (!aimHas || jumped) {
                 aimReactAt = now + (ULONGLONG)randRange(AIM_REACT_MIN, AIM_REACT_MAX);
                 aimLockAt  = aimReactAt;
                 g_aimSInit = false;
                 g_accX = g_accY = 0.0f;
+                g_lastDirX = g_lastDirY = 0.0f;
             }
             aimLast = p;
             aimHas = true;
@@ -588,13 +677,23 @@ int main(void) {
                 g_aimSy = (float)p.dy;
                 g_aimSInit = true;
             } else {
-                g_aimSx += ((float)p.dx - g_aimSx) * AIM_TGT_ALPHA;
-                g_aimSy += ((float)p.dy - g_aimSy) * AIM_TGT_ALPHA;
+                const float ex = (float)p.dx - g_aimSx;
+                const float ey = (float)p.dy - g_aimSy;
+                const float ed = (float)std::sqrt((double)(ex * ex + ey * ey));
+                float a = AIM_TGT_ALPHA_SLOW;
+                if (ed > 40.0f)      a = AIM_TGT_ALPHA;
+                else if (ed > 12.0f) a = (AIM_TGT_ALPHA_SLOW + AIM_TGT_ALPHA) * 0.5f;
+                g_aimSx += ex * a;
+                g_aimSy += ey * a;
             }
+
+            if (now >= aimLockAt && (now - aimLockAt) < (ULONGLONG)AIM_FLICK_MS)
+                flick = 1.0f - (float)(now - aimLockAt) / (float)AIM_FLICK_MS;
         } else if (aimHas && (now - aimLostAt) > AIM_LOST_MS) {
             aimHas = false;
             g_aimSInit = false;
             g_accX = g_accY = 0.0f;
+            g_lastDirX = g_lastDirY = 0.0f;
         }
 
         if (aimHas && now >= aimReactAt && g_aimSInit) {
@@ -607,18 +706,19 @@ int main(void) {
             float adx = g_aimSx;
             float ady = g_aimSy;
             if (adx * adx + ady * ady > AIM_DEADZONE * AIM_DEADZONE)
-                aimMove(adx, ady, (float)dt, ramp);
+                aimMove(adx, ady, (float)dt, ramp, flick);
             else {
-                g_accX *= 0.75f;
-                g_accY *= 0.75f;
+                g_accX *= 0.6f;
+                g_accY *= 0.6f;
             }
         }
 
         if (now - lastAimDbg >= 500) {
             lastAimDbg = now;
             if (aimHas)
-                printf("[AIM] head dx=%d dy=%d px=%d h=%d\n",
-                       aimLast.dx, aimLast.dy, aimLast.pixels, aimLast.height);
+                printf("[AIM] head dx=%d dy=%d px=%d h=%d hh=%d\n",
+                       aimLast.dx, aimLast.dy, aimLast.pixels,
+                       aimLast.height, aimLast.headH);
             else
                 printf("[AIM] ON - no target in FOV %dpx\n", AIM_FOV);
         }
